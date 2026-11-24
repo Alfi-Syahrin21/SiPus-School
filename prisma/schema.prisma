@@ -14,29 +14,32 @@ datasource db {
 
 enum Role {
   ADMIN
-  STAFF
-  STUDENT
+  PETUGAS
+  SISWA
+}
+
+enum CopyCondition {
+  BAIK
+  RUSAK_RINGAN
+  HILANG
 }
 
 enum CopyStatus {
   AVAILABLE
   BORROWED
   RESERVED
-  LOST
-  DAMAGED
 }
 
-enum LoanStatus {
-  ACTIVE
-  EXTENDED
-  RETURNED
-  OVERDUE
+enum ExtensionStatus {
+  NONE
+  REQUESTED
+  APPROVED
+  REJECTED
 }
 
 enum ReservationStatus {
-  PENDING
-  READY
-  COMPLETED
+  ACTIVE
+  FULFILLED
   CANCELLED
   EXPIRED
 }
@@ -46,131 +49,153 @@ enum ReservationStatus {
 // ==========================================
 
 model User {
-  id           String   @id @default(uuid())
-  username     String   @unique // 'admin', NIP (Petugas), atau NIM (Siswa)
+  id           String   @id @default(uuid()) @db.Uuid
+  username     String   @unique @db.VarChar(50) // 'admin', NIP (Petugas), atau NIM (Siswa)
   passwordHash String   @map("password_hash")
-  fullName     String   @map("full_name")
-  role         Role     @default(STUDENT)
-  className    String?  @map("class_name") // Khusus siswa (misal: "XI IPA 1")
-  qrToken      String   @unique @default(uuid()) @map("qr_token") // Token unik untuk Kartu QR CR-001
+  fullName     String   @map("full_name") @db.VarChar(150)
+  role         Role     @default(SISWA)
+  className    String?  @map("class_name") @db.VarChar(50) // Khusus Siswa (misal: "XII IPA 1")
   isActive     Boolean  @default(true) @map("is_active")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz()
 
   // Relasi
-  studentLoans     Loan[]        @relation("StudentLoans")
-  processedLoans   Loan[]        @relation("StaffLoans")
-  reservations     Reservation[]
-  auditLogs        AuditLog[]
+  studentLoans LoanHeader[]  @relation("StudentLoans")
+  officerLoans LoanHeader[]  @relation("OfficerLoans")
+  reservations Reservation[]
+  auditLogs    AuditLog[]
 
   @@map("users")
 }
 
 model Book {
-  id            String   @id @default(uuid())
-  isbn          String?  @unique
-  title         String
-  author        String
-  publisher     String?
+  id            String   @id @default(uuid()) @db.Uuid
+  isbn          String?  @db.VarChar(20)
+  title         String   @db.VarChar(255)
+  author        String   @db.VarChar(150)
+  publisher     String?  @db.VarChar(150)
   publishYear   Int?     @map("publish_year")
-  category      String
+  category      String   @db.VarChar(100)
   description   String?  @db.Text
-  coverUrl      String?  @map("cover_url") // URL publik dari Supabase Storage (bucket: book-covers)
-  shelfLocation String   @map("shelf_location") // Lokasi rak utama (Opsi C)
-  createdAt     DateTime @default(now()) @map("created_at")
-  updatedAt     DateTime @updatedAt @map("updated_at")
+  shelfLocation String   @map("shelf_location") @db.VarChar(50)
+  coverUrl      String?  @map("cover_url") @db.Text
+  isTextbook    Boolean  @default(false) @map("is_textbook") // Pengecualian aturan blokir denda untuk Buku Paket Belajar
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz()
 
   // Relasi
   copies       BookCopy[]
   reservations Reservation[]
 
   @@index([title])
+  @@index([author])
   @@index([category])
   @@map("books")
 }
 
 model BookCopy {
-  id             String     @id @default(uuid())
-  bookId         String     @map("book_id")
-  barcodeCode    String     @unique @map("barcode_code") // Kode unik fisik per eksemplar (Index otomatis < 5 detik)
-  status         CopyStatus @default(AVAILABLE)
-  customLocation String?    @map("custom_location") // Override lokasi khusus jika berbeda dari rak utama (Opsi C)
-  conditionNote  String?    @map("condition_note")
-  createdAt      DateTime   @default(now()) @map("created_at")
-  updatedAt      DateTime   @updatedAt @map("updated_at")
+  id             String        @id @default(uuid()) @db.Uuid
+  bookId         String        @map("book_id") @db.Uuid
+  copyCode       String        @unique @map("copy_code") @db.VarChar(50) // Format pendek mudah diketik, misal: BKA-0001
+  customLocation String?       @map("custom_location") @db.VarChar(50)
+  condition      CopyCondition @default(BAIK)
+  status         CopyStatus    @default(AVAILABLE)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz()
 
   // Relasi
-  book  Book   @relation(fields: [bookId], references: [id], onDelete: Cascade)
-  loans Loan[]
+  book         Book          @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  loanItems    LoanItem[]
+  reservations Reservation[]
 
   @@index([bookId])
+  @@index([status])
   @@map("book_copies")
 }
 
-model Loan {
-  id                 String     @id @default(uuid())
-  studentId          String     @map("student_id")
-  staffId            String     @map("staff_id") // ID Petugas atau Admin (Superuser) yang memproses
-  bookCopyId         String     @map("book_copy_id")
-  borrowedAt         DateTime   @default(now()) @map("borrowed_at")
-  dueDate            DateTime   @map("due_date")
-  returnedAt         DateTime?  @map("returned_at")
-  isExtended         Boolean    @default(false) @map("is_extended")
-  extensionRequested Boolean    @default(false) @map("extension_requested")
-  fineAmount         Int        @default(0) @map("fine_amount") // Rumus: min(hari_telat * 500, 100000)
-  finePaid           Boolean    @default(false) @map("fine_paid") // Dicatat lunas saat bayar tunai ke petugas
-  status             LoanStatus @default(ACTIVE)
+model LoanHeader {
+  id        String   @id @default(uuid()) @db.Uuid
+  loanCode  String   @unique @map("loan_code") @db.VarChar(30) // Misal: TRX-20261125-001
+  studentId String   @map("student_id") @db.Uuid
+  officerId String   @map("officer_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
 
   // Relasi
-  student  User     @relation("StudentLoans", fields: [studentId], references: [id])
-  staff    User     @relation("StaffLoans", fields: [staffId], references: [id])
-  bookCopy BookCopy @relation(fields: [bookCopyId], references: [id])
+  student User       @relation("StudentLoans", fields: [studentId], references: [id])
+  officer User       @relation("OfficerLoans", fields: [officerId], references: [id])
+  items   LoanItem[]
 
   @@index([studentId])
-  @@index([bookCopyId])
-  @@index([status])
-  @@map("loans")
+  @@index([officerId])
+  @@index([createdAt])
+  @@map("loan_headers")
+}
+
+model LoanItem {
+  id              String          @id @default(uuid()) @db.Uuid
+  loanId          String          @map("loan_id") @db.Uuid
+  copyId          String          @map("copy_id") @db.Uuid
+  borrowedAt      DateTime        @default(now()) @map("borrowed_at") @db.Timestamptz()
+  dueDate         DateTime        @map("due_date") @db.Timestamptz()
+  extendedCount   Int             @default(0) @map("extended_count")
+  extensionStatus ExtensionStatus @default(NONE) @map("extension_status")
+  returnedAt      DateTime?       @map("returned_at") @db.Timestamptz()
+  fineAmount      Int             @default(0) @map("fine_amount")
+  isFinePaid      Boolean         @default(false) @map("is_fine_paid")
+
+  // Relasi
+  loan LoanHeader @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  copy BookCopy   @relation(fields: [copyId], references: [id])
+
+  @@index([copyId, borrowedAt(sort: Desc)])
+  @@index([loanId])
+  @@index([returnedAt])
+  @@map("loan_items")
 }
 
 model Reservation {
-  id         String            @id @default(uuid())
-  studentId  String            @map("student_id")
-  bookId     String            @map("book_id")
-  status     ReservationStatus @default(PENDING)
-  reservedAt DateTime          @default(now()) @map("reserved_at")
-  expiresAt  DateTime?         @map("expires_at")
-  notes      String?
+  id         String            @id @default(uuid()) @db.Uuid
+  studentId  String            @map("student_id") @db.Uuid
+  bookId     String            @map("book_id") @db.Uuid
+  copyId     String            @map("copy_id") @db.Uuid
+  status     ReservationStatus @default(ACTIVE)
+  reservedAt DateTime          @default(now()) @map("reserved_at") @db.Timestamptz()
+  expiresAt  DateTime          @map("expires_at") @db.Timestamptz()
 
   // Relasi
-  student User @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  book    Book @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  student User     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  book    Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  copy    BookCopy @relation(fields: [copyId], references: [id])
 
   @@index([studentId])
   @@index([bookId])
+  @@index([copyId])
+  @@index([status, expiresAt])
   @@map("reservations")
 }
 
 model SystemConfig {
-  key         String   @id
-  value       String
-  description String?
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  key         String   @id @db.VarChar(50)
+  value       String   @db.VarChar(100)
+  description String?  @db.Text
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz()
 
   @@map("system_configs")
 }
 
 model AuditLog {
-  id         String   @id @default(uuid())
-  userId     String   @map("user_id")
-  action     String   // Contoh: CREATE_LOAN, RETURN_BOOK, UPDATE_CONFIG, CREATE_USER
-  targetType String   @map("target_type") // Contoh: LOAN, BOOK, USER, CONFIG
-  targetId   String?  @map("target_id")
-  details    String?  @db.Text
-  createdAt  DateTime @default(now()) @map("created_at")
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String   @map("actor_id") @db.Uuid
+  action     String   @db.VarChar(100)
+  entityType String   @map("entity_type") @db.VarChar(50)
+  entityId   String?  @map("entity_id") @db.VarChar(50)
+  details    Json?    @db.JsonB
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz()
 
   // Relasi
-  user User @relation(fields: [userId], references: [id])
+  actor User @relation(fields: [actorId], references: [id])
 
   @@index([createdAt])
+  @@index([actorId])
   @@map("audit_logs")
 }
