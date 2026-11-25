@@ -6,7 +6,7 @@
 | ----- | ----- | 
 | **Nama Produk** | SIPus-Sekolah (Sistem Informasi Perpustakaan Sekolah) | 
 | **Kode Proyek** | `SIPUS-SCH-2026` | 
-| **Versi Dokumen** | 1.3 (Updated: Tech Stack Versions, UI Layout & Admin Backup Access) | 
+| **Versi Dokumen** | 1.4 (Synced: UI/UX Spec v2.1, Next.js 16 `proxy.ts`, & Business Rules) | 
 | **Author / Lead PM** | Alfi Syahrin (231402028) | 
 | **Target Deployment** | Vercel (Web Application) & Supabase (Database + Storage) | 
 | **Target Pengguna** | \~800 Siswa Aktif, Petugas Perpustakaan, dan Admin Sekolah | 
@@ -33,17 +33,17 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
 
   * Autentikasi dan manajemen akun multi-peran (**Admin, Petugas, Siswa**) berbasis Username (Admin: `admin`, Petugas: `NIP`, Siswa: `NIM`).
 
-  * Manajemen Katalog Master Buku (`books`) lengkap dengan **unggah foto sampul buku** (*Book Cover Image* via Supabase Storage) yang dipisahkan dari Manajemen Eksemplar Fisik (`book_copies`) per kode barcode unik, serta sistem lokasi rak hibrid (*default* di master buku, *override* opsional di eksemplar).
+  * Manajemen Katalog Master Buku (`books`) lengkap dengan **unggah foto sampul buku** (*Book Cover Image* via Supabase Storage, *fallback* placeholder abu-abu saat kosong), penanda **Buku Paket Belajar (`is_textbook`)**, yang dipisahkan dari Manajemen Eksemplar Fisik (`book_copies`) per kode barcode singkat (`BKA-0001`) lengkap dengan fitur *auto-generate* kode & cetak label barcode, serta sistem lokasi rak hibrid (*default* di master buku, *override* opsional di eksemplar).
 
-  * Modul Sirkulasi Kilat (Peminjaman dibawa pulang 7 hari, Pengembalian, Perpanjangan mandiri +3 hari) dengan dukungan *USB Barcode Scanner* maupun *input* manual.
+  * Modul Sirkulasi Kilat (Peminjaman dibawa pulang 7 hari, Pengembalian, Perpanjangan mandiri otomatis +3 hari) dengan dukungan *USB Barcode Scanner* maupun *input* manual.
 
   * Pelacakan Riwayat Eksemplar (*Exemplar Tracing*) untuk mendeteksi peminjam asli/terakhir pada kasus buku tertukar.
 
-  * Kalkulasi denda otomatis (`Rp500 / hari` keterlambatan dengan batas maksimal **Rp100.000**) dan pencatatan status lunas tunai di tempat.
+  * Kalkulasi denda otomatis (`Rp500 / hari` keterlambatan dengan batas maksimal **Rp100.000**) dan pencatatan status lunas tunai di tempat, serta blokir peminjaman/booking bagi siswa yang memiliki denda/keterlambatan (kecuali Buku Paket Belajar).
 
-  * Portal Katalog Visual & Fitur Reservasi / *Booking* buku mandiri oleh Siswa.
+  * Portal Katalog Visual & Fitur Reservasi / *Booking* buku mandiri oleh Siswa (dengan *lazy expiration check* 24 jam).
 
-  * Pencetakan Kartu Anggota Perpustakaan berbasis QR Code siap cetak ukuran ID Card (ekspor PDF per siswa) sesuai *Change Request* `CR-001`.
+  * Pencetakan Kartu Anggota Perpustakaan berbasis QR Code siap cetak ukuran ID Card (ekspor PDF per siswa oleh Petugas/Admin maupun unduh mandiri oleh Siswa) sesuai *Change Request* `CR-001`.
 
   * Konfigurasi sistem dinamis dan pencatatan *Audit Log* untuk Admin.
 
@@ -83,15 +83,15 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
 
 | Layer | Teknologi & Versi Spesifik | Package / Modul | Keterangan Implementasi | 
 | ----- | ----- | ----- | ----- | 
-| **Full-Stack Framework** | **Next.js v15.x / v16.x (App Router)** + **React v19** | `next`, `react`, `react-dom` | Menggunakan *Route Groups* untuk memisahkan layout Sidebar dan Top Navbar, *Server Actions* untuk transaksi cepat, serta `next/image` untuk optimasi sampul buku. | 
-| **Styling & UI Kit** | **Tailwind CSS v4.x** + **shadcn/ui** + **Lucide Icons** | `tailwindcss`, `lucide-react`, `sonner` | Komponen *Sidebar*, *Data Table*, *Dialog*, *Badge*, dan *Toast Notification* untuk interaksi keyboard-first. | 
-| **Database Engine** | **PostgreSQL v16 / v17 (Supabase)** | Managed Cloud PostgreSQL | Menggunakan **Transaction Pooler (Port `6543`)** untuk runtime Vercel (`DATABASE_URL`) dan **Direct Connection (Port `5432`)** untuk migrasi (`DIRECT_URL`). | 
-| **ORM & Database Client** | **Prisma ORM v6.x** | `prisma`, `@prisma/client` | Manajemen skema relasional, *B-Tree Index* pada `copy_code` & `username`, serta `prisma/seed.ts` untuk data awal. | 
-| **File & Image Storage** | **Supabase Storage v2.x** | `@supabase/supabase-js` | Bucket publik `book-covers` untuk menyimpan foto sampul buku (JPG/PNG/WebP, maks. 2 MB) yang terhubung ke `books.cover_url`. | 
-| **Autentikasi & Keamanan** | **Auth.js (NextAuth v5)** + **Bcrypt** | `next-auth@beta`, `bcryptjs` | Strategi `CredentialsProvider` berbasis `username` (`admin` / `NIP` / `NIM`) + password ter-hash `bcrypt` (*salt rounds* 10) dengan sesi JWT HTTP-Only Cookie. | 
-| **QR & PDF Generator** | **Node QRCode** + **React-PDF** | `qrcode`, `@react-pdf/renderer` | Menghasilkan QR Code dari `NIM` siswa dan merender dokumen PDF ukuran kartu ID standar CR80 (`85.6mm x 53.98mm`). | 
-| **Barcode Scanner Input** | **HTML5 Auto-Focus Input** (+ Opsional `html5-qrcode`) | Native DOM / `html5-qrcode` | Mendukung *USB HID Barcode Scanner* (ketik otomatis + `Enter`) maupun *input* manual petugas. | 
-| **Cloud Hosting** | **Vercel (Serverless Platform)** | Edge Middleware & Node Runtime | *Zero-config deployment*, SSL otomatis, dan proteksi rute berbasis peran lewat `src/middleware.ts`. | 
+| **Full-Stack Framework** | **Next.js v16.x (App Router)** + **React v19** | `next`, `react`, `react-dom` | Menggunakan *Route Groups* untuk memisahkan layout Sidebar dan Top Navbar, *Server Actions* untuk transaksi cepat, `cacheComponents: false` untuk rute dinamis auth, serta `next/image` / placeholder sampul buku. |
+| **Styling & UI Kit** | **Tailwind CSS v4.x** + **shadcn/ui** + **Lucide Icons** | `tailwindcss`, `lucide-react`, `sonner` | Komponen *Sidebar*, *Data Table*, *Dialog*, *Badge*, dan *Toast Notification* untuk interaksi keyboard-first. |
+| **Database Engine** | **PostgreSQL v16 / v17 (Supabase)** | Managed Cloud PostgreSQL | Menggunakan **Transaction Pooler (Port `6543`)** untuk runtime Vercel (`DATABASE_URL`) dan **Direct Connection (Port `5432`)** untuk migrasi (`DIRECT_URL`). |
+| **ORM & Database Client** | **Prisma ORM v6.x** | `prisma`, `@prisma/client` | Manajemen skema relasional, *B-Tree Index* pada `copy_code` & `username`, serta `prisma/seed.ts` untuk data awal. |
+| **File & Image Storage** | **Supabase Storage v2.x** | `@supabase/supabase-js` | Bucket publik `book-covers` untuk menyimpan foto sampul buku (JPG/PNG/WebP, maks. 2 MB) yang terhubung ke `books.cover_url` (*fallback* placeholder abu-abu bila kosong). |
+| **Autentikasi & Keamanan** | **Auth.js (NextAuth v5)** + **Bcrypt** | `next-auth@beta`, `bcryptjs` | Strategi `CredentialsProvider` berbasis `username` (`admin` / `NIP` / `NIM`) + password ter-hash `bcrypt` (*salt rounds* 10) dengan sesi JWT HTTP-Only Cookie. |
+| **QR & PDF Generator** | **Node QRCode** + **React-PDF** | `qrcode`, `@react-pdf/renderer` | Menghasilkan QR Code dari `NIM` siswa dan merender dokumen PDF ukuran kartu ID standar CR80 (`85.6mm x 53.98mm`), plus cetak label barcode eksemplar. |
+| **Barcode Scanner Input** | **HTML5 Auto-Focus Input** (+ Opsional `html5-qrcode`) | Native DOM / `html5-qrcode` | Mendukung *USB HID Barcode Scanner* (ketik otomatis + `Enter`) maupun *input* manual petugas dengan format singkat `BKA-0001`. |
+| **Cloud Hosting** | **Vercel (Serverless Platform)** | Proxy & Node Runtime | *Zero-config deployment*, SSL otomatis, dan proteksi rute berbasis peran lewat `src/proxy.ts` (konvensi Next.js 16). | 
 
 ## 4. User Personas & Role-Based Access Control (RBAC)
 
@@ -129,26 +129,28 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
 | Manajemen Eksemplar Fisik & Kode Barcode (`book_copies`) | **Full (Cadangan)** | **Full** | View (Status) | 
 | Transaksi Peminjaman & Pengembalian Sirkulasi | **Full (Cadangan)** | **Full** | \- | 
 | Pelacakan Eksemplar / Buku Tertukar (*Tracing*) | **Full (Cadangan)** | **Full** | \- | 
-| Manajemen Reservasi / Booking Buku | **Full (Cadangan)** | Approve/Cancel | Create/Cancel Own | 
-| Pengajuan Perpanjangan Pinjaman (+3 Hari) | **Approve/Reject (Cadangan)** | Approve/Reject | Request Own | 
+| Manajemen Reservasi / Booking Buku | **Full (Cadangan)** | Fulfill/Cancel | Create/Cancel Own | 
+| Pengajuan Perpanjangan Pinjaman (+3 Hari) | View Monitor | View Monitor | **Auto-Approve Own (1x)** | 
 | Pencatatan Pelunasan Denda Tunai | **Full (Cadangan)** | **Full** | View Own | 
-| Cetak Kartu Anggota QR Code (PDF Per Siswa) | **Full** | **Full** | View Digital QR | 
+| Cetak Kartu Anggota QR Code (PDF Per Siswa) | **Full** | **Full** | **View QR & Download PDF** | 
 
 ## 5. Aturan Bisnis Inti (Core Business Rules)
 
 1. **Cakupan Peminjaman:** Sistem **hanya** mencatat peminjaman buku yang dibawa keluar perpustakaan. Aktivitas membaca langsung di tempat (*quick-borrow*) tidak dicatat dalam transaksi sistem.
 
-2. **Kuota & Durasi Peminjaman:**
+2. **Kuota & Durasi Peminjaman + Kebijakan Blokir Denda:**
 
-   * **Jumlah Maksimal Buku:** **Tidak dibatasi** (siswa dapat meminjam lebih dari 1 judul/eksemplar sekaligus selama tidak memiliki denda tertunggak atau sesuai kebijakan).
+   * **Jumlah Maksimal Buku:** **Tidak dibatasi** (siswa dapat meminjam lebih dari 1 judul/eksemplar sekaligus).
+
+   * **Aturan Blokir Denda & Keterlambatan:** Jika siswa memiliki **denda yang belum lunas** (`is_fine_paid = false`, `fine_amount > 0`) atau **pinjaman yang sedang terlambat** (`returned_at IS NULL AND due_date < NOW()`), siswa **diblokir** dari melakukan *booking* dan peminjaman baru — **kecuali** untuk buku bertanda **Buku Paket Belajar (`books.is_textbook = true`)**.
 
    * **Durasi Standar:** **7 hari kalender** sejak tanggal peminjaman disahkan petugas.
 
-3. **Perpanjangan Mandiri (Extension):**
+3. **Perpanjangan Mandiri Otomatis (Auto-Approve Extension):**
 
-   * Siswa dapat mengajukan permintaan perpanjangan waktu melalui portal siswa sebanyak **1 kali per transaksi** untuk tambahan durasi **+3 hari** (total maksimal 10 hari).
+   * Siswa dapat mengajukan perpanjangan waktu melalui portal siswa sebanyak **1 kali per item pinjaman** untuk tambahan durasi **+3 hari** (total maksimal 10 hari).
 
-   * Syarat perpanjangan: Status peminjaman masih aktif (`BORROWED`), belum melewati tanggal jatuh tempo (`due_date`), dan buku tersebut tidak sedang di-*booking* oleh siswa lain.
+   * Jika seluruh syarat terpenuhi — status pinjaman masih aktif (`returned_at IS NULL`), belum melewati tanggal jatuh tempo (`due_date`), `extended_count === 0`, dan buku tersebut tidak sedang di-*booking* oleh siswa lain — sistem **otomatis menyetujui** (`extension_status = 'APPROVED'`) tanpa perlu menunggu konfirmasi manual petugas dan mencatatnya di `audit_logs`.
 
 4. **Perhitungan & Batas Maksimal Denda:**
 
@@ -166,13 +168,17 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
 
    * Data bibliografi dan **foto sampul buku (`cover_url`)** disimpan di tingkat master judul buku (`books`) agar tidak terjadi duplikasi file gambar untuk judul yang sama. Jika petugas tidak mengunggah foto, sistem menampilkan gambar sampul bawaan (*default placeholder cover*).
 
-   * Setiap buku fisik yang masuk perpustakaan wajib didaftarkan ke dalam tabel `book_copies` dengan `copy_code` (kode barcode eksemplar) yang **100% unik**.
+   * Setiap buku fisik yang masuk perpustakaan wajib didaftarkan ke dalam tabel `book_copies` dengan `copy_code` (kode barcode eksemplar) yang **100% unik** menggunakan format singkat mudah ketik (**3 huruf–4 angka**, misal: `BKA-0001`). Sistem menyediakan tombol *auto-generate* kode berikutnya serta cetak label barcode siap tempel.
+
+   * **Penanda Buku Paket Belajar (`is_textbook`):** Buku pelajaran/paket sekolah ditandai pada level master (`books.is_textbook = true`) untuk pengecualian kebijakan blokir denda/keterlambatan.
 
    * **Lokasi Rak Hibrid:** Lokasi rak utama dicatat pada `books.shelf_location` (wajib). Apabila suatu eksemplar fisik diletakkan di rak terpisah (misalnya rak cadangan atau rak khusus), petugas dapat mengisi `book_copies.custom_location` (*nullable*). Sistem menampilkan lokasi efektif dengan logika `COALESCE(book_copies.custom_location, books.shelf_location)`.
 
-6. **Reservasi / Booking Buku:**
+6. **Reservasi / Booking Buku & Lazy Expiration:**
 
-   * Siswa dapat melakukan *booking* pada judul buku yang tersedia. Sistem akan mengunci 1 eksemplar fisik yang berstatus `AVAILABLE` menjadi `RESERVED` selama batas waktu pengambilan (24 jam) hingga siswa datang ke meja petugas untuk melakukan *scan* peminjaman.
+   * Siswa dapat melakukan *booking* pada judul buku yang tersedia (tunduk pada aturan blokir denda/keterlambatan, kecuali buku paket belajar). Sistem akan mengunci 1 eksemplar fisik yang berstatus `AVAILABLE` menjadi `RESERVED` selama batas waktu pengambilan (**24 jam**) hingga siswa datang ke meja petugas untuk melakukan *scan* peminjaman.
+
+   * **Ekspirasi Otomatis Ringan (*Lazy Check*):** Setiap kali katalog, halaman booking, atau POS sirkulasi diakses, sistem menjalankan pemeriksaan ringan untuk mengubah reservasi `ACTIVE` yang melewati `expires_at` menjadi `EXPIRED` dan mengembalikan status `book_copies` ke `AVAILABLE`.
 
 ## 6. Functional Requirements & User Stories
 
@@ -188,9 +194,9 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
 
 ### Modul 2: Katalog Master Buku, Foto Sampul & Stok Eksemplar (`CAT-INV`)
 
-* **FR-2.1 (CRUD Master Buku & Upload Foto Sampul):** Petugas (dan Admin cadangan) dapat mengelola data bibliografi buku: Judul, Penulis, Penerbit, Tahun Terbit, ISBN, Kategori, Deskripsi/Sinopsis singkat, Lokasi Rak Utama (`shelf_location`, misal: `Rak A-02`), serta **mengunggah foto sampul buku** (JPG, PNG, WebP maksimal 2 MB) ke **Supabase Storage** (`book-covers`) dengan fitur *image preview* sebelum disimpan dan penghapusan file lama otomatis saat foto diperbarui/dihapus.
+* **FR-2.1 (CRUD Master Buku & Upload Foto Sampul):** Petugas (dan Admin cadangan) dapat mengelola data bibliografi buku: Judul, Penulis, Penerbit, Tahun Terbit, ISBN, Kategori, Penanda **Buku Paket Belajar (`is_textbook`)**, Deskripsi/Sinopsis singkat, Lokasi Rak Utama (`shelf_location`, misal: `Rak A-02`), serta **mengunggah foto sampul buku** (JPG, PNG, WebP maksimal 2 MB) ke **Supabase Storage** (`book-covers`) dengan fitur *image preview* sebelum disimpan dan penghapusan file lama otomatis saat foto diperbarui/dihapus (bila `cover_url` kosong, menampilkan placeholder abu-abu bawaan).
 
-* **FR-2.2 (CRUD Eksemplar Fisik & Lokasi Khusus):** Di dalam detail setiap buku, Petugas dapat menambahkan unit eksemplar fisik dengan `copy_code` unik (misal: `BKU-2026-0001`), kondisi buku (`BAIK`, `RUSAK_RINGAN`, `HILANG`), status sirkulasi (`AVAILABLE`, `BORROWED`, `RESERVED`), serta kolom opsional `custom_location` apabila eksemplar tersebut ditempatkan terpisah dari rak utama.
+* **FR-2.2 (CRUD Eksemplar Fisik, Generate Kode & Cetak Label Barcode):** Di dalam detail setiap buku, Petugas dapat menambahkan unit eksemplar fisik dengan `copy_code` unik berformat **3 huruf–4 angka** (misal: `BKA-0001`), menggunakan tombol **Auto-Generate Kode** agar mudah diketik manual bila scanner bermasalah, mengatur kondisi buku (`BAIK`, `RUSAK_RINGAN`, `HILANG`), status sirkulasi (`AVAILABLE`, `BORROWED`, `RESERVED`), kolom opsional `custom_location`, serta **mencetak label barcode** siap tempel.
 
 * **FR-2.3 (Validasi Anti-Duplikasi):** Sistem menolak penyimpanan jika `copy_code` sudah terdaftar di database untuk mencegah insiden duplikasi data lama.
 
@@ -230,15 +236,15 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
 
 * **FR-5.1 (Katalog Visual, Pencarian & Lokasi Rak):** Siswa dapat menjelajahi katalog buku dalam tampilan kartu bergambar (*cover card grid*) lengkap dengan foto sampul buku, judul, penulis, kategori, jumlah eksemplar tersedia, dan kode lokasi rak penyimpanan (termasuk catatan jika ada eksemplar di rak khusus). Siswa dapat membuka modal/halaman detail buku untuk membaca sinopsis dan melihat rincian eksemplar.
 
-* **FR-5.2 (Booking / Reservasi Buku):** Jika buku memiliki stok `AVAILABLE`, siswa dapat menekan tombol *"Booking Buku"*. Sistem mengubah status 1 eksemplar menjadi `RESERVED` untuk siswa tersebut. Petugas dapat melihat daftar *booking* aktif dan mengonversinya menjadi peminjaman saat siswa datang.
+* **FR-5.2 (Booking / Reservasi Buku):** Jika buku memiliki stok `AVAILABLE` dan siswa tidak terkena blokir denda/keterlambatan (kecuali Buku Paket Belajar), siswa dapat menekan tombol *"Booking Buku"*. Sistem mengubah status 1 eksemplar menjadi `RESERVED` untuk siswa tersebut selama 24 jam (*lazy expiry*). Petugas dapat melihat daftar *booking* aktif dan mengonversinya menjadi peminjaman saat siswa datang.
 
-* **FR-5.3 (Monitor Pinjaman & Ajukan Perpanjangan):** Siswa melihat daftar buku yang sedang dipinjam (beserta thumbnail sampul), sisa hari jatuh tempo, estimasi denda berjalan (maksimal `Rp100.000`), serta tombol *"Ajukan Perpanjangan (+3 Hari)"* untuk menambah durasi pinjam.
+* **FR-5.3 (Monitor Pinjaman & Perpanjangan Otomatis):** Siswa melihat daftar buku yang sedang dipinjam (beserta thumbnail sampul), sisa hari jatuh tempo, estimasi denda berjalan (maksimal `Rp100.000`), serta tombol *"Perpanjang (+3 Hari)"* yang langsung disetujui otomatis jika seluruh syarat terpenuhi.
 
 ### Modul 6: Cetak Kartu Anggota QR Code - CR-001 (`CRD-QRC`)
 
-* **FR-6.1 (Pratinjau Kartu Anggota):** Petugas dan Admin dapat melihat pratinjau kartu anggota perpustakaan digital untuk setiap siswa yang memuat: Nama Sekolah, Nama Siswa, NIM, Kelas, Masa Berlaku, dan **QR Code** yang mengodekan `NIM` siswa.
+* **FR-6.1 (Pratinjau Kartu Anggota):** Petugas, Admin, dan Siswa dapat melihat pratinjau kartu anggota perpustakaan digital dengan identitas **"Perpustakaan Sekolah"**, Nama Siswa, NIM, Kelas, Status Keanggotaan Aktif, dan **QR Code** yang mengodekan `NIM` siswa.
 
-* **FR-6.2 (Ekspor PDF Siap Cetak per Siswa):** Petugas dan Admin dapat mengunduh file `.pdf` berukuran standar kartu ID (**85,6 mm × 53,98 mm** / CR80) untuk masing-masing siswa guna dicetak dan dilaminasi.
+* **FR-6.2 (Ekspor PDF Siap Cetak per Siswa):** Petugas, Admin, dan Siswa sendiri dapat mengunduh file `.pdf` berukuran standar kartu ID (**85,6 mm × 53,98 mm** / CR80) guna dicetak dan dilaminasi.
 
 ### Modul 7: Konfigurasi Sistem & Audit Log (`ADM-SYS`)
 
@@ -288,6 +294,7 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
                          | description       |
                          | shelf_location    |
                          | cover_url         |
+                         | is_textbook       |
 +----------------+       +-------------------+       +-----------------+
 |   audit_logs   |                                   | system_configs  |
 |----------------|                                   |-----------------|
@@ -348,6 +355,8 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
 
    * `cover_url`: `TEXT` (Nullable — URL publik foto sampul buku dari Supabase Storage bucket `book-covers`)
 
+   * `is_textbook`: `BOOLEAN` (Default: `false` — penanda Buku Paket Belajar yang dikecualikan dari blokir denda/keterlambatan)
+
    * `created_at`, `updated_at`: `TIMESTAMPTZ`
 
    * *Index:* `idx_books_title_author` (GIN / Full-Text Search untuk pencarian instan siswa).
@@ -360,7 +369,7 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
 
    * `book_id`: `UUID` (Foreign Key $\rightarrow$ `books.id` ON DELETE CASCADE)
 
-   * `copy_code`: `VARCHAR(50)` (Unique, Not Null — Kode Barcode Eksemplar)
+   * `copy_code`: `VARCHAR(50)` (Unique, Not Null — Kode Barcode Eksemplar singkat format 3 huruf–4 angka, misal `BKA-0001`)
 
    * `custom_location`: `VARCHAR(50)` (Nullable — lokasi rak khusus jika berbeda dari `books.shelf_location`)
 
@@ -448,145 +457,15 @@ Operasional perpustakaan sekolah saat ini masih bergantung pada pencatatan manua
 
    * `created_at`: `TIMESTAMPTZ` (Default: `NOW()`)
 
-## 8. Rencana Tampilan & Wireframe Blueprint (UI/UX)
+## 8. Spesifikasi Desain UI/UX & Routing
 
-Desain antarmuka memisahkan pola tata letak berdasarkan konteks kerja pengguna:
+Seluruh detail sistem desain (palet warna, tipografi, ergonomi *scanner*), peta *route* lengkap (`/admin/*`, `/petugas/*`, `/siswa/*`), wireframe/tata letak layar demi layar, serta komponen antar-muka dirinci pada dokumen terpisah sebagai acuan tunggal (*Single Source of Truth*):
 
-* **Internal Workspace (Admin & Petugas) $\rightarrow$ Sidebar Layout (Desktop-First):** Memaksimalkan kecepatan navigasi operasional meja perpustakaan dengan prinsip *Low-Click & Keyboard-First* (< 15 detik transaksi). Pada *sidebar* Admin, menu utama berupa tata kelola sistem (*Dashboard Admin, Manajemen Akun, Konfigurasi Sistem, Audit Log*) disertai grup menu *collapsible* **"Operasional Cadangan"** yang memuat menu Petugas.
+* **Dokumen Acuan UI/UX:** [`ui_ux_design_specification_sipus_sekolah.md`](./ui_ux_design_specification_sipus_sekolah.md) (Versi 2.1).
 
-* **Portal Siswa $\rightarrow$ Top Navbar Layout (Mobile & Desktop Responsive):** Memberikan area layar yang lega untuk tampilan **Katalog Buku Visual Bergambar** (*cover card grid*) dan nyaman diakses langsung melalui ponsel pintar maupun komputer siswa.
-
-### 8.1 Struktur Navigasi (Sitemap per Role)
-
-* `/login` — Halaman masuk tunggal (`Username` + `Password`).
-
-* **Internal Workspace — Sidebar Layout (`(dashboard)`)**
-
-  * **Menu Khusus Admin (`/admin/...`)**
-
-    * `/admin/dashboard` — Ringkasan metrik sistem, total akun, aktivitas terbaru.
-
-    * `/admin/users` — Manajemen akun Petugas (`NIP`) & Siswa (`NIM`).
-
-    * `/admin/settings` — Pengaturan durasi pinjam (7 hari), perpanjangan (3 hari), denda (`Rp500/hari`), dan maksimal denda (`Rp100.000`).
-
-    * `/admin/audit-logs` — Tabel log aktivitas sistem dengan filter tanggal & aktor.
-
-  * **Menu Operasional Petugas & Cadangan Admin (`/petugas/...`)**
-
-    * `/petugas/dashboard` — Statistik sirkulasi hari ini, buku jatuh tempo, dan widget *Quick Exemplar Trace*.
-
-    * `/petugas/sirkulasi` — **Layar Utama POS Sirkulasi** (Tab: *Peminjaman Cepat*, *Pengembalian Cepat*, *Permintaan Perpanjangan & Booking*).
-
-    * `/petugas/tracing` — Halaman khusus Pelacakan Buku Tertukar (*Scan/Input Kode Eksemplar*).
-
-    * `/petugas/katalog` — Manajemen Master Buku (form upload foto sampul + preview) & Kelola Eksemplar Fisik (`copy_code` + `custom_location`).
-
-    * `/petugas/anggota` — Kelola akun Siswa & tombol **Cetak Kartu Anggota QR (PDF)**.
-
-* **Portal Siswa — Top Navbar Layout (`(portal)`)**
-
-  * `/siswa/katalog` — Beranda katalog visual bergambar (*cover grid*), pencarian buku, filter kategori, indikator stok & lokasi rak efektif, modal detail buku, dan tombol *Booking*.
-
-  * `/siswa/pinjaman-saya` — Daftar buku yang sedang dipinjam, hitung mundur jatuh tempo, tombol *Ajukan Perpanjangan (+3 Hari)*, riwayat pinjam, dan rincian denda.
-
-  * `/siswa/booking-saya` — Status reservasi buku aktif & batas waktu pengambilan.
-
-  * `/siswa/kartu-digital` — Informasi profil siswa & tampilan QR Code anggota digital.
-
-### 8.2 Wireframe Layar Utama 1: POS Sirkulasi Cepat (`/petugas/sirkulasi` — Sidebar Layout)
-
-```
-+-------------------+---------------------------------------------------------------+
-|  SIPus-Sekolah    |  [ TAB: PEMINJAMAN ]  [ TAB: PENGEMBALIAN ]  [ PERPANJANGAN ] |
-|  (Petugas/Admin)  +---------------------------------------------------------------+
-|                   |  LANGKAH 1: IDENTITAS PEMINJAM (Auto-Focus)                   |
-|  > Dashboard      |  +-------------------------------------------+ +------------+ |
-|  > Sirkulasi *    |  | Scan QR Kartu / Ketik NIM Siswa... [Enter]| | Cari Nama  | |
-|  > Pelacakan      |  +-------------------------------------------+ +------------+ |
-|  > Katalog Buku   |  Siswa: BUDI SANTOSO (NIM: 231402099 | XII IPA 1) | Denda: Rp0|
-|  > Data Siswa     +---------------------------------------------------------------+
-|                   |  LANGKAH 2: SCAN / INPUT EKSEMPLAR BUKU (Tanpa batas jumlah)  |
-|  ---------------- |  +-------------------------------------------+                |
-|  [Menu Admin]     |  | Scan Barcode Eksemplar / Ketik Kode[Enter]|                |
-|  - Akun Pengguna  |  +-------------------------------------------+                |
-|  - Konfigurasi    |  Keranjang Peminjaman (2 Item):                               |
-|  - Audit Log      |  1. BKU-2026-0041 | [Img] Laskar Pelangi     | Tempo: 01 Des  |
-|                   |  2. BKU-2026-0118 | [Img] Algoritma Dasar    | Tempo: 01 Des  |
-|                   |                                                               |
-|                   |                        [ BATAL ]   [ SIMPAN PEMINJAMAN (F2) ] |
-+-------------------+---------------------------------------------------------------+
-
-
-
-```
-
-### 8.3 Wireframe Layar Utama 2: Pelacakan Buku Tertukar (`/petugas/tracing`)
-
-```
-+-------------------+---------------------------------------------------------------+
-|  SIPus-Sekolah    |  PELACAKAN & REKONSILIASI EKSEMPLAR BUKU (< 5 Detik)          |
-|                   +---------------------------------------------------------------+
-|  > Dashboard      |  +-----------------------------------------------+            |
-|  > Sirkulasi      |  | Scan / Masukkan Kode Eksemplar Fisik...       | [LACAK]    |
-|  > Pelacakan *    |  +-----------------------------------------------+            |
-|  > Katalog Buku   |                                                               |
-|  > Data Siswa     |  HASIL: BKU-2026-0041 — "Laskar Pelangi" (Rak: Rak A-02)      |
-|                   |  +---------------------------------------------------------+  |
-|                   |  | [FOTO]  STATUS: SEDANG DIPINJAM (BORROWED)              |  |
-|                   |  | SAMPUL  Peminjam Asli : SITI AMINAH (231402045 | XI IPS)|  |
-|                   |  |         Tgl Pinjam    : 18 Nov 2026 | Tempo: 25 Nov     |  |
-|                   |  +---------------------------------------------------------+  |
-|                   |  Riwayat 5 Peminjam Terakhir:                                 |
-|                   |  1. Siti Aminah (231402045)   | 18 Nov 2026 - Belum Kembali   |
-|                   |  2. Rizky Pratama (231402012) | 02 Nov 2026 - 08 Nov 2026     |
-+-------------------+---------------------------------------------------------------+
-
-
-
-```
-
-### 8.4 Wireframe Layar Utama 3: Katalog Buku Visual Siswa (`/siswa/katalog` — Top Navbar)
-
-```
-+-----------------------------------------------------------------------------------+
-|  SIPus-Sekolah (Portal Siswa)   |  [Katalog Buku*]  [Pinjaman Saya]  [Booking]    |
-+-----------------------------------------------------------------------------------+
-|  [ Cari judul buku, penulis, atau ISBN...          ]  [ Kategori: Semua v ] [Cari]|
-+-----------------------------------------------------------------------------------+
-|  +-----------------------+  +-----------------------+  +-----------------------+  |
-|  |   [  FOTO SAMPUL  ]   |  |   [  FOTO SAMPUL  ]   |  |   [  FOTO SAMPUL  ]   |  |
-|  |   (Rasio 3:4 Cover)   |  |   (Rasio 3:4 Cover)   |  |   (Rasio 3:4 Cover)   |  |
-|  +-----------------------+  +-----------------------+  +-----------------------+  |
-|  | Laskar Pelangi        |  | Bumi Manusia          |  | Algoritma Pemrograman |  |
-|  | Andrea Hirata         |  | Pramoedya Ananta Toer |  | Rinaldi Munir         |  |
-|  | Rak: Rak A-02         |  | Rak: Rak A-05         |  | Rak: Rak C-01         |  |
-|  | Stok: 3 Tersedia      |  | Stok: 1 Tersedia      |  | Stok: 0 (Habis)       |  |
-|  | [Detail]  [Booking]   |  | [Detail]  [Booking]   |  | [Detail]  [Habis]     |  |
-|  +-----------------------+  +-----------------------+  +-----------------------+  |
-+-----------------------------------------------------------------------------------+
-
-
-
-```
-
-### 8.5 Desain Kartu Anggota QR Code (`CR-001` — Ekspor PDF Ukuran 85.6mm × 53.98mm)
-
-```
-+-------------------------------------------------------+
-|  [LOGO SEKOLAH]   KARTU ANGGOTA PERPUSTAKAAN          |
-|                   SIPus-Sekolah                       |
-+-----------------------------------+-------------------+
-|  Nama   : BUDI SANTOSO            |                   |
-|  NIM    : 231402099               |    [ QR CODE ]    |
-|  Kelas  : XII IPA 1               |   (231402099)     |
-|  Status : Anggota Aktif           |                   |
-|                                   |  Scan saat pinjam |
-+-----------------------------------+-------------------+
-
-
-
-```
+**Ringkasan Prinsip Layout:**
+* **Internal Workspace (`(dashboard)` — Admin & Petugas):** *Sidebar Layout* (Desktop-First) yang dapat di-*collapse* (`260px` $\leftrightarrow$ `72px`), dilengkapi *Top Alert Banner* amber khusus mode Superuser Admin, *Header Breadcrumb* + jam digital real-time, serta dukungan navigasi *keyboard-first* (`Enter`, `F2`, `Esc`) dan feedback audio Web Audio API.
+* **Portal Siswa (`(portal)` — Siswa):** *Top Navbar Layout* responsif + *Bottom Navigation Bar* pada perangkat mobile (`< 768px`), menampilkan katalog visual bergambar (*cover card grid*), detail buku & stok unit, monitor pinjaman, booking aktif, dan Kartu QR Digital (`CR-001` beridentitas *"Perpustakaan Sekolah"*).
 
 ## 9. Non-Functional Requirements (NFR)
 
@@ -600,7 +479,7 @@ Desain antarmuka memisahkan pola tata letak berdasarkan konteks kerja pengguna:
 
    * Password tidak pernah disimpan dalam *plain-text* (wajib menggunakan `bcryptjs` dengan *salt rounds* minimal 10).
 
-   * Perlindungan rute menggunakan **Next.js Middleware** (`src/middleware.ts`) yang memvalidasi token sesi Auth.js v5 dan `role` pada setiap permintaan halaman maupun *Server Action*.
+   * Perlindungan rute menggunakan **Next.js 16 Proxy** (`src/proxy.ts`) yang memvalidasi token sesi Auth.js v5 dan `role` pada setiap permintaan halaman, disertai validasi `requireRole` di Server Component & Server Action.
 
    * Validasi tipe MIME (`image/jpeg`, `image/png`, `image/webp`) dan ukuran file pada saat unggah foto sampul buku ke Supabase Storage.
 
@@ -628,26 +507,28 @@ sipus-sekolah/
 │   │   ├── (dashboard)/           # ROUTE GROUP: SIDEBAR LAYOUT (Admin & Petugas)
 │   │   │   ├── layout.tsx         # Komponen Sidebar dinamis (Menu Admin + Cadangan Petugas)
 │   │   │   ├── admin/             # Dashboard Admin, manajemen akun, config denda, audit logs
-│   │   │   └── petugas/           # POS Sirkulasi, tracing eksemplar, katalog + upload cover, cetak kartu QR
+│   │   │   └── petugas/           # POS Sirkulasi, tracing, katalog + [bookId] + cetak barcode, cetak kartu QR
 │   │   ├── (portal)/              # ROUTE GROUP: TOP NAVBAR LAYOUT (Khusus Siswa)
-│   │   │   ├── layout.tsx         # Komponen Top Navbar responsif
-│   │   │   └── siswa/             # Katalog visual bergambar, pinjaman saya, perpanjangan, booking
+│   │   │   ├── layout.tsx         # Komponen Top Navbar responsif + Bottom Nav Mobile
+│   │   │   └── siswa/             # Katalog visual + [bookId], pinjaman saya, perpanjangan, booking, kartu digital
 │   │   └── api/
 │   │       ├── auth/[...nextauth]/route.ts # Handler Auth.js v5
 │   │       └── cards/[nim]/route.ts        # Generator PDF Kartu Anggota QR Code (CR-001)
-│   ├── actions/                   # Next.js Server Actions (sirkulasi, buku, akun, reservasi)
+│   ├── actions/                   # Next.js Server Actions (auth, sirkulasi, buku, akun, reservasi)
 │   ├── components/
-│   │   ├── ui/                    # Komponen dasar shadcn/ui (Sidebar, Button, Input, Table, Dialog)
+│   │   ├── ui/                    # Komponen dasar UI (Button, Input, Badge, Card, Dialog, dll.)
 │   │   ├── barcode-input.tsx      # Komponen input khusus auto-focus barcode scanner
+│   │   ├── barcode-label.tsx      # Komponen & cetak label barcode eksemplar (BKA-0001)
 │   │   ├── cover-upload.tsx       # Komponen upload & preview foto sampul ke Supabase Storage
 │   │   └── member-card-pdf.tsx    # Template dokumen PDF ukuran kartu ID CR80
 │   ├── lib/
 │   │   ├── prisma.ts              # Singleton client Prisma ORM v6
 │   │   ├── supabase.ts            # Client Supabase Storage v2 (bucket: book-covers)
-│   │   ├── auth.ts                # Konfigurasi Auth.js v5 & helper RBAC
+│   │   ├── auth.ts                # Konfigurasi Auth.js v5 & helper RBAC requireRole
 │   │   ├── fine-calculator.ts     # Logika kalkulasi denda Rp500/hari (Max Rp100.000)
 │   │   └── audit.ts               # Helper pencatatan audit_logs otomatis
-│   └── middleware.ts              # Proteksi rute berbasis role (ADMIN, PETUGAS, SISWA)
+│   ├── auth.config.ts             # Konfigurasi Auth.js v5 Edge-safe untuk proxy
+│   └── proxy.ts                   # Proteksi rute Next.js 16 berbasis role (ADMIN, PETUGAS, SISWA)
 └── package.json
 
 
