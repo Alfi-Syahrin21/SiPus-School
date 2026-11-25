@@ -1,19 +1,46 @@
 import { Role } from '@prisma/client';
 import { requireRole } from '@/lib/auth';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { prisma } from '@/lib/prisma';
+import { isSupabaseStorageConfigured } from '@/lib/supabase';
+import {
+  BooksCatalogManager,
+  type CatalogBookRow,
+} from '@/components/books-catalog-manager';
 
 export default async function PetugasKatalogPage() {
   await requireRole([Role.PETUGAS, Role.ADMIN]);
+
+  const books = await prisma.book.findMany({
+    orderBy: { title: 'asc' },
+    include: {
+      copies: {
+        select: { status: true, condition: true },
+      },
+    },
+  });
+
+  const rows: CatalogBookRow[] = books.map((b) => ({
+    id: b.id,
+    isbn: b.isbn,
+    title: b.title,
+    author: b.author,
+    publisher: b.publisher,
+    publishYear: b.publishYear,
+    category: b.category,
+    description: b.description,
+    shelfLocation: b.shelfLocation,
+    coverUrl: b.coverUrl,
+    isTextbook: b.isTextbook,
+    totalCopies: b.copies.length,
+    availableCopies: b.copies.filter(
+      (c) => c.status === 'AVAILABLE' && c.condition !== 'HILANG'
+    ).length,
+  }));
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Manajemen Katalog Buku &amp; Barcode</CardTitle>
-        <CardDescription>CRUD Master Buku, unggah sampul, generate kode BKA-xxxx, dan cetak label barcode — Fase 2.</CardDescription>
-      </CardHeader>
-      <CardContent className="text-sm text-slate-500">
-        Modul katalog &amp; manajemen eksemplar akan dibangun pada Fase 2.
-      </CardContent>
-    </Card>
+    <BooksCatalogManager
+      initialBooks={rows}
+      storageConfigured={isSupabaseStorageConfigured()}
+    />
   );
 }
-

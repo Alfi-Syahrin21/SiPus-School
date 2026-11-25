@@ -27,16 +27,21 @@ export default async function SiswaKatalogPage() {
         </p>
       </div>
 
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
         {books.map((book) => {
           const availableCount = book.copies.filter(
             (c) => c.status === 'AVAILABLE' && c.condition !== 'HILANG'
           ).length;
 
           return (
-            <Card key={book.id} className="overflow-hidden flex flex-col">
-              <div className="aspect-[3/4] w-full overflow-hidden border-b border-slate-200 bg-slate-200">
+            <Card key={book.id} className="flex flex-col overflow-hidden">
+              <div className="relative aspect-[3/4] w-full overflow-hidden border-b border-slate-200 bg-slate-200">
                 <BookCover coverUrl={book.coverUrl} title={book.title} />
+                <div className="absolute right-2 top-2">
+                  <Badge variant={availableCount > 0 ? 'success' : 'secondary'}>
+                    {availableCount > 0 ? `Tersedia: ${availableCount}` : 'Stok Habis'}
+                  </Badge>
+                </div>
               </div>
               <CardContent className="flex flex-1 flex-col justify-between gap-3 p-4">
                 <div className="space-y-1.5">
@@ -44,7 +49,7 @@ export default async function SiswaKatalogPage() {
                     <Badge variant="secondary">{book.category}</Badge>
                     {book.isTextbook && <Badge variant="info">Buku Paket</Badge>}
                   </div>
-                  <h2 className="line-clamp-2 text-base font-semibold text-slate-900">
+                  <h2 className="line-clamp-2 text-sm font-semibold text-slate-900 sm:text-base">
                     {book.title}
                   </h2>
                   <p className="text-xs text-slate-500">{book.author}</p>
@@ -52,17 +57,12 @@ export default async function SiswaKatalogPage() {
 
                 <div className="space-y-2 border-t border-slate-100 pt-3 text-xs">
                   <div className="flex items-center gap-1.5 text-slate-600">
-                    <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                    <span>{book.shelfLocation}</span>
+                    <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <span className="truncate">{book.shelfLocation}</span>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <Badge variant={availableCount > 0 ? 'success' : 'danger'}>
-                      {availableCount > 0 ? `${availableCount} Tersedia` : 'Stok Habis'}
-                    </Badge>
-                    <span className="text-[11px] text-slate-400">
-                      Total {book.copies.length} eks.
-                    </span>
-                  </div>
+                  <p className="text-[11px] font-mono text-slate-400">
+                    Total {book.copies.length} eksemplar
+                  </p>
                 </div>
               </CardContent>
             </Card>
@@ -72,4 +72,3 @@ export default async function SiswaKatalogPage() {
     </div>
   );
 }
-

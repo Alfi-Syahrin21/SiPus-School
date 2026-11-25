@@ -1,19 +1,27 @@
 import { Role } from '@prisma/client';
 import { requireRole } from '@/lib/auth';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { traceExemplarData } from '@/actions/circulation';
+import { ExemplarTracing } from '@/components/exemplar-tracing';
 
-export default async function PetugasTracingPage() {
+export default async function PetugasTracingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ code?: string }>;
+}) {
   await requireRole([Role.PETUGAS, Role.ADMIN]);
+  const params = await searchParams;
+  const initialCode = params.code?.trim().toUpperCase() ?? '';
+
+  if (!initialCode) {
+    return <ExemplarTracing />;
+  }
+
+  const res = await traceExemplarData(initialCode);
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Pelacakan Buku Tertukar (Exemplar Tracing)</CardTitle>
-        <CardDescription>Scan atau input kode eksemplar fisik untuk melacak peminjam aktif dan 5 riwayat terakhir — Fase 3.</CardDescription>
-      </CardHeader>
-      <CardContent className="text-sm text-slate-500">
-        Halaman pelacakan kilat &lt; 5 detik akan dibangun pada Fase 3.
-      </CardContent>
-    </Card>
+    <ExemplarTracing
+      initialCode={initialCode}
+      initialResult={res.ok ? res.data ?? null : null}
+      initialError={res.ok ? null : res.error ?? 'Eksemplar tidak ditemukan.'}
+    />
   );
 }
-

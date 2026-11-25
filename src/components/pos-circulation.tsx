@@ -1,0 +1,974 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  BookmarkCheck,
+  CheckCircle2,
+  Loader2,
+  RotateCcw,
+  Search,
+  Trash2,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  cancelReservationByStaffAction,
+  confirmReturnAction,
+  createLoanTransactionAction,
+  lookupCopyForBorrowAction,
+  lookupLoanForReturnAction,
+  lookupStudentAction,
+  searchStudentsAction,
+  settleUnpaidFineAction,
+  type BorrowCartItem,
+  type LookedUpStudent,
+  type ReturnLookupInfo,
+} from '@/actions/circulation';
+import { playErrorBeep, playSuccessBeep } from '@/lib/audio-feedback';
+import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils';
+import { BarcodeInput } from '@/components/barcode-input';
+import { BookCover } from '@/components/book-cover';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+
+export interface ActiveReservationRow {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentUsername: string;
+  studentClassName: string | null;
+  bookTitle: string;
+  copyId: string;
+  copyCode: string;
+  effectiveLocation: string;
+  reservedAt: string;
+  expiresAt: string;
+}
+
+export interface AutoExtensionRow {
+  id: string;
+  copyCode: string;
+  bookTitle: string;
+  studentName: string;
+  studentUsername: string;
+  dueDate: string;
+}
+
+interface PosCirculationProps {
+  activeReservations: ActiveReservationRow[];
+  recentExtensions: AutoExtensionRow[];
+  initialStudentNim?: string;
+  initialCopyCode?: string;
+}
+
+type PosTab = 'borrow' | 'return' | 'queue';
+
+export function PosCirculation({
+  activeReservations,
+  recentExtensions,
+  initialStudentNim,
+  initialCopyCode,
+}: PosCirculationProps) {
+  const [activeTab, setActiveTab] = useState<PosTab>('borrow');
+  const [isPending, startTransition] = useTransition();
+
+  // Tab 1: Borrow state
+  const studentInputRef = useRef<HTMLInputElement>(null);
+  const copyInputRef = useRef<HTMLInputElement>(null);
+  const [nimInput, setNimInput] = useState(initialStudentNim ?? '');
+  const [student, setStudent] = useState<LookedUpStudent | null>(null);
+  const [copyInput, setCopyInput] = useState('');
+  const [cart, setCart] = useState<BorrowCartItem[]>([]);
+
+  // Student search dialog
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [searchResults, setSearchResults] = useState<
+    { id: string; username: string; fullName: string; className: string | null }[]
+  >([]);
+
+  // Tab 2: Return state
+  const returnInputRef = useRef<HTMLInputElement>(null);
+  const [returnCodeInput, setReturnCodeInput] = useState('');
+  const [returnInfo, setReturnInfo] = useState<ReturnLookupInfo | null>(null);
+  const [finePaidConfirmed, setFinePaidConfirmed] = useState(false);
+
+  const resetBorrowFlow = useCallback(() => {
+    setNimInput('');
+    setStudent(null);
+    setCopyInput('');
+    setCart([]);
+    setTimeout(() => studentInputRef.current?.focus(), 50);
+  }, []);
+
+  const handleLookupStudent = useCallback((nimValue: string, autoAddCopyCode?: string) => {
+    startTransition(async () => {
+      const res = await lookupStudentAction(nimValue);
+      if (!res.ok || !res.data) {
+        playErrorBeep();
+        toast.error(res.error ?? 'Siswa tidak ditemukan.');
+        return;
+      }
+
+      playSuccessBeep();
+      setStudent(res.data);
+      setNimInput(res.data.username);
+      setCart([]);
+
+      if (autoAddCopyCode) {
+        const copyRes = await lookupCopyForBorrowAction(autoAddCopyCode, res.data.id);
+        if (copyRes.ok && copyRes.data) {
+          setCart([copyRes.data]);
+        } else if (copyRes.error) {
+          playErrorBeep();
+          toast.error(copyRes.error);
+        }
+      }
+
+      setTimeout(() => copyInputRef.current?.focus(), 80);
+    });
+  }, []);
+
+  // Auto-load jika ada query param dari halaman lain (atau reload)
+  useEffect(() => {
+    if (initialStudentNim) {
+      handleLookupStudent(initialStudentNim, initialCopyCode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleAddCopyToCart = useCallback(
+    (codeValue: string) => {
+      if (!student) {
+        playErrorBeep();
+        toast.error('Scan atau masukkan NIM siswa terlebih dahulu.');
+        studentInputRef.current?.focus();
+        return;
+      }
+
+      const normalized = codeValue.trim().toUpperCase();
+      if (!normalized) return;
+
+      if (cart.some((item) => item.copyCode === normalized)) {
+        playErrorBeep();
+        toast.warning(`Unit ${normalized} sudah ada di keranjang.`);
+        setCopyInput('');
+        return;
+      }
+
+      startTransition(async () => {
+        const res = await lookupCopyForBorrowAction(normalized, student.id);
+        if (!res.ok || !res.data) {
+          playErrorBeep();
+          toast.error(res.error ?? 'Gagal menambahkan buku.');
+          setCopyInput('');
+          copyInputRef.current?.focus();
+          return;
+        }
+
+        const newItem = res.data;
+        playSuccessBeep();
+        setCart((prev) => [...prev, newItem]);
+        setCopyInput('');
+        copyInputRef.current?.focus();
+      });
+    },
+    [student, cart]
+  );
+
+  const handleSaveLoan = useCallback(() => {
+    if (!student || cart.length === 0 || isPending) return;
+
+    startTransition(async () => {
+      const res = await createLoanTransactionAction({
+        studentId: student.id,
+        copyIds: cart.map((c) => c.copyId),
+      });
+
+      if (!res.ok) {
+        playErrorBeep();
+        toast.error(res.error ?? 'Gagal menyimpan peminjaman.');
+        return;
+      }
+
+      playSuccessBeep();
+      toast.success(res.message);
+      resetBorrowFlow();
+    });
+  }, [student, cart, isPending, resetBorrowFlow]);
+
+  // Shortcut F2 (Simpan Peminjaman) & Esc (Batal)
+  useEffect(() => {
+    if (activeTab !== 'borrow') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        handleSaveLoan();
+      } else if (e.key === 'Escape' && !searchOpen) {
+        e.preventDefault();
+        resetBorrowFlow();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, searchOpen, handleSaveLoan, resetBorrowFlow]);
+
+  const handleSettleFine = (loanItemId: string) => {
+    if (!student) return;
+    startTransition(async () => {
+      const res = await settleUnpaidFineAction(loanItemId);
+      if (!res.ok) {
+        playErrorBeep();
+        toast.error(res.error);
+        return;
+      }
+      playSuccessBeep();
+      toast.success(res.message);
+      const refreshed = await lookupStudentAction(student.username);
+      if (refreshed.ok && refreshed.data) {
+        setStudent(refreshed.data);
+      }
+    });
+  };
+
+  const handleSearchStudents = (q: string) => {
+    setSearchTerm(q);
+    if (!q.trim()) {
+      setSearchResults([]);
+      return;
+    }
+    startTransition(async () => {
+      const res = await searchStudentsAction(q);
+      if (res.ok && res.data) {
+        setSearchResults(res.data);
+      }
+    });
+  };
+
+  const handleLookupReturn = (codeValue: string) => {
+    startTransition(async () => {
+      const res = await lookupLoanForReturnAction(codeValue);
+      if (!res.ok || !res.data) {
+        playErrorBeep();
+        toast.error(res.error ?? 'Pinjaman aktif tidak ditemukan.');
+        setReturnInfo(null);
+        setReturnCodeInput('');
+        return;
+      }
+      playSuccessBeep();
+      setReturnInfo(res.data);
+      setFinePaidConfirmed(false);
+    });
+  };
+
+  const handleConfirmReturn = (payFineNow: boolean) => {
+    if (!returnInfo) return;
+    startTransition(async () => {
+      const res = await confirmReturnAction({
+        loanItemId: returnInfo.loanItemId,
+        payFineNow,
+      });
+
+      if (!res.ok) {
+        playErrorBeep();
+        toast.error(res.error ?? 'Gagal mengonfirmasi pengembalian.');
+        return;
+      }
+
+      playSuccessBeep();
+      toast.success(res.message);
+      setReturnInfo(null);
+      setReturnCodeInput('');
+      setFinePaidConfirmed(false);
+      setTimeout(() => returnInputRef.current?.focus(), 60);
+    });
+  };
+
+  const handleProcessReservation = (row: ActiveReservationRow) => {
+    setActiveTab('borrow');
+    handleLookupStudent(row.studentUsername, row.copyCode);
+  };
+
+  const handleCancelReservation = (reservationId: string) => {
+    startTransition(async () => {
+      const res = await cancelReservationByStaffAction(reservationId);
+      if (res.ok) {
+        playSuccessBeep();
+        toast.success(res.message);
+      } else {
+        playErrorBeep();
+        toast.error(res.error);
+      }
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            POS Sirkulasi Cepat
+          </h1>
+          <p className="text-sm text-slate-500">
+            Mendukung USB Barcode/QR Scanner &amp; input kode singkat{' '}
+            <span className="font-mono font-semibold">BKA-0001</span> (&lt; 15 detik).
+          </p>
+        </div>
+
+        {/* Tab Navigasi Atas */}
+        <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('borrow');
+              setTimeout(() => (student ? copyInputRef : studentInputRef).current?.focus(), 50);
+            }}
+            className={cn(
+              'rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer',
+              activeTab === 'borrow'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            )}
+          >
+            1. Peminjaman Cepat
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('return');
+              setTimeout(() => returnInputRef.current?.focus(), 50);
+            }}
+            className={cn(
+              'rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer',
+              activeTab === 'return'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            )}
+          >
+            2. Pengembalian
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('queue')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer',
+              activeTab === 'queue'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            )}
+          >
+            <span>3. Booking &amp; Perpanjangan</span>
+            {activeReservations.length > 0 && (
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white">
+                {activeReservations.length}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* TAB 1: PEMINJAMAN CEPAT */}
+      {activeTab === 'borrow' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          {/* Kolom Kiri (40% = 5 cols): Identitas Siswa */}
+          <div className="space-y-4 lg:col-span-5">
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Langkah 1: Identitas Siswa</CardTitle>
+                <CardDescription>
+                  Scan QR Kartu Anggota atau ketik NIM siswa lalu tekan Enter.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex gap-2">
+                  <BarcodeInput
+                    inputRef={studentInputRef}
+                    value={nimInput}
+                    onChange={setNimInput}
+                    onScanSubmit={(val) => handleLookupStudent(val)}
+                    placeholder="Scan QR / Ketik NIM siswa..."
+                    autoFocus
+                    className="flex-1"
+                  />
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setSearchOpen(true);
+                      setSearchTerm('');
+                      setSearchResults([]);
+                    }}
+                  >
+                    <Search className="h-4 w-4" />
+                    Cari
+                  </Button>
+                </div>
+
+                {student && (
+                  <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-base font-bold text-slate-900">{student.fullName}</p>
+                        <p className="font-mono text-xs text-slate-600">
+                          NIM: {student.username}
+                          {student.className ? ` • ${student.className}` : ''}
+                        </p>
+                      </div>
+                      <Badge variant={student.hasBlockingPenalty ? 'danger' : 'success'}>
+                        {student.hasBlockingPenalty ? 'Terkena Blokir' : 'Bebas Tunggakan'}
+                      </Badge>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                        <p className="text-slate-500">Pinjaman Aktif</p>
+                        <p className="mt-0.5 font-mono text-sm font-bold text-slate-900">
+                          {student.activeLoans.length} Buku
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                        <p className="text-slate-500">Booking Aktif</p>
+                        <p className="mt-0.5 font-mono text-sm font-bold text-amber-700">
+                          {student.activeReservations.length} Unit
+                        </p>
+                      </div>
+                    </div>
+
+                    {student.hasBlockingPenalty && (
+                      <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
+                        <div className="flex items-start gap-2 font-semibold">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                          <span>
+                            Siswa memiliki denda tertunggak / pinjaman terlambat. Peminjaman baru
+                            diblokir, kecuali <strong>Buku Paket Belajar</strong>.
+                          </span>
+                        </div>
+
+                        {student.activeLoans
+                          .filter((l) => l.isOverdue)
+                          .map((l) => (
+                            <div
+                              key={l.loanItemId}
+                              className="flex items-center justify-between rounded bg-white/80 px-2.5 py-1.5"
+                            >
+                              <span className="truncate">
+                                <strong className="font-mono">{l.copyCode}</strong> ({l.bookTitle})
+                              </span>
+                              <span className="shrink-0 font-mono font-semibold text-rose-700">
+                                Telat {l.overdueDays}h
+                              </span>
+                            </div>
+                          ))}
+
+                        {student.unpaidFines.map((f) => (
+                          <div
+                            key={f.loanItemId}
+                            className="flex items-center justify-between gap-2 rounded bg-white/90 px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-medium">
+                                <span className="font-mono">{f.copyCode}</span> •{' '}
+                                {formatCurrency(f.fineAmount)}
+                              </p>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="default"
+                              disabled={isPending}
+                              onClick={() => handleSettleFine(f.loanItemId)}
+                              className="h-7 shrink-0 px-2 text-[11px]"
+                            >
+                              Tandai Lunas
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Daftar Booking Siswa yang bisa langsung ditambahkan */}
+                    {student.activeReservations.length > 0 && (
+                      <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                        <p className="text-xs font-semibold text-amber-900">
+                          Booking Menunggu Diambil:
+                        </p>
+                        {student.activeReservations.map((r) => (
+                          <div
+                            key={r.id}
+                            className="flex items-center justify-between gap-2 rounded bg-white px-2.5 py-1.5 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-medium text-slate-900">{r.bookTitle}</p>
+                              <p className="font-mono text-[11px] text-slate-500">{r.copyCode}</p>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={cart.some((c) => c.copyCode === r.copyCode)}
+                              onClick={() => handleAddCopyToCart(r.copyCode)}
+                              className="h-7 shrink-0 text-[11px]"
+                            >
+                              {cart.some((c) => c.copyCode === r.copyCode) ? 'Di Keranjang' : '+ Tambah'}
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Kolom Kanan (60% = 7 cols): Scan Buku & Keranjang */}
+          <div className="lg:col-span-7">
+            <Card className="flex h-full flex-col justify-between">
+              <div>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">
+                    Langkah 2: Scan / Input Eksemplar Buku
+                  </CardTitle>
+                  <CardDescription>
+                    Scan barcode unit secara beruntun (tanpa batas jumlah buku). Tekan{' '}
+                    <span className="font-mono font-semibold">F2</span> untuk menyimpan.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex gap-2">
+                    <BarcodeInput
+                      inputRef={copyInputRef}
+                      value={copyInput}
+                      onChange={setCopyInput}
+                      onScanSubmit={handleAddCopyToCart}
+                      uppercase
+                      disabled={!student}
+                      placeholder={
+                        student
+                          ? 'Scan barcode / ketik kode (misal: BKA-0001)...'
+                          : 'Pilih siswa terlebih dahulu di Langkah 1...'
+                      }
+                      className="flex-1"
+                    />
+                    <Button
+                      variant="primary"
+                      disabled={!student || !copyInput.trim() || isPending}
+                      onClick={() => handleAddCopyToCart(copyInput)}
+                    >
+                      Tambah
+                    </Button>
+                  </div>
+
+                  {/* Keranjang Peminjaman */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
+                      <span>Keranjang Peminjaman ({cart.length} Item)</span>
+                      {student && (
+                        <span>Durasi: {student.loanDurationDays} Hari Kalender</span>
+                      )}
+                    </div>
+
+                    {cart.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 py-12 text-center text-sm text-slate-500">
+                        Belum ada buku dalam keranjang peminjaman.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+                        {cart.map((item, idx) => (
+                          <div key={item.copyId} className="flex items-center gap-3 p-3">
+                            <span className="w-5 text-center font-mono text-xs text-slate-400">
+                              {idx + 1}.
+                            </span>
+                            <div className="h-12 w-9 shrink-0 overflow-hidden rounded border border-slate-200 bg-slate-200">
+                              <BookCover coverUrl={item.coverUrl} title={item.title} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-xs font-bold text-blue-700">
+                                  {item.copyCode}
+                                </span>
+                                {item.isTextbook && <Badge variant="info">Buku Paket</Badge>}
+                                {item.fromReservationId && (
+                                  <Badge variant="warning">Dari Booking</Badge>
+                                )}
+                              </div>
+                              <p className="truncate text-sm font-semibold text-slate-900">
+                                {item.title}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                Rak: {item.effectiveLocation} • Jatuh Tempo:{' '}
+                                <strong className="text-slate-700">
+                                  {formatDate(item.dueDateIso)}
+                                </strong>
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCart((prev) => prev.filter((c) => c.copyId !== item.copyId))
+                              }
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                              aria-label={`Hapus ${item.copyCode}`}
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </CardContent>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4 rounded-b-xl">
+                <Button variant="outline" onClick={resetBorrowFlow} disabled={isPending}>
+                  <RotateCcw className="h-4 w-4" />
+                  [Esc] Batal / Reset
+                </Button>
+                <Button
+                  onClick={handleSaveLoan}
+                  disabled={!student || cart.length === 0 || isPending}
+                >
+                  {isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ArrowLeftRight className="h-4 w-4" />
+                  )}
+                  [F2] Simpan Peminjaman ({cart.length})
+                </Button>
+              </div>
+            </Card>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: PENGEMBALIAN */}
+      {activeTab === 'return' && (
+        <div className="mx-auto max-w-3xl space-y-5">
+          <Card>
+            <CardHeader>
+              <CardTitle>Scan Buku yang Dikembalikan</CardTitle>
+              <CardDescription>
+                Cukup scan barcode unit buku — sistem otomatis mendeteksi peminjam dan menghitung
+                denda keterlambatan.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex gap-2">
+              <BarcodeInput
+                inputRef={returnInputRef}
+                value={returnCodeInput}
+                onChange={setReturnCodeInput}
+                onScanSubmit={handleLookupReturn}
+                uppercase
+                autoFocus
+                placeholder="Scan barcode eksemplar yang dikembalikan (misal: BKA-0001)..."
+                className="flex-1"
+              />
+              <Button
+                variant="primary"
+                disabled={!returnCodeInput.trim() || isPending}
+                onClick={() => handleLookupReturn(returnCodeInput)}
+              >
+                Cek Buku
+              </Button>
+            </CardContent>
+          </Card>
+
+          {returnInfo && (
+            <Card className="overflow-hidden">
+              <CardContent className="space-y-5 p-6">
+                <div className="flex flex-col gap-4 sm:flex-row">
+                  <div className="aspect-[3/4] w-24 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-200">
+                    <BookCover coverUrl={returnInfo.coverUrl} title={returnInfo.bookTitle} />
+                  </div>
+                  <div className="flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="info">{returnInfo.copyCode}</Badge>
+                      <span className="font-mono text-xs text-slate-400">
+                        {returnInfo.loanCode}
+                      </span>
+                    </div>
+                    <h2 className="text-lg font-bold text-slate-900">{returnInfo.bookTitle}</h2>
+                    <p className="text-xs text-slate-500">
+                      {returnInfo.author} • Rak: {returnInfo.effectiveLocation}
+                    </p>
+
+                    <div className="mt-2 grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-3">
+                      <div>
+                        <p className="text-slate-500">Peminjam</p>
+                        <p className="font-semibold text-slate-900">{returnInfo.studentName}</p>
+                        <p className="font-mono text-[11px] text-slate-500">
+                          {returnInfo.studentUsername}
+                          {returnInfo.studentClassName ? ` • ${returnInfo.studentClassName}` : ''}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">Tanggal Pinjam</p>
+                        <p className="font-semibold text-slate-900">
+                          {formatDate(returnInfo.borrowedAt)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">Jatuh Tempo</p>
+                        <p className="font-semibold text-slate-900">
+                          {formatDate(returnInfo.dueDate)}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {!returnInfo.isOverdue ? (
+                  <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-2.5 text-sm text-emerald-900">
+                      <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+                      <span>
+                        <strong>Tepat Waktu</strong> — Tidak ada denda keterlambatan.
+                      </span>
+                    </div>
+                    <Button
+                      disabled={isPending}
+                      onClick={() => handleConfirmReturn(false)}
+                      className="bg-emerald-600 hover:bg-emerald-700"
+                    >
+                      Konfirmasi Pengembalian
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="space-y-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-900">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+                        <div className="text-sm">
+                          <p className="font-bold">
+                            Terlambat {returnInfo.overdueDays} Hari Kalender
+                          </p>
+                          <p className="text-xs text-rose-700">
+                            Tarif {formatCurrency(returnInfo.finePerDay)}/hari (maks.{' '}
+                            {formatCurrency(returnInfo.maxFineAmount)})
+                          </p>
+                        </div>
+                      </div>
+                      <p className="font-mono text-xl font-bold text-rose-700">
+                        {formatCurrency(returnInfo.fineAmount)}
+                      </p>
+                    </div>
+
+                    <label className="flex items-center gap-2.5 rounded-lg border border-rose-200 bg-white p-3 text-sm font-medium text-slate-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={finePaidConfirmed}
+                        onChange={(e) => setFinePaidConfirmed(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-700"
+                      />
+                      <span>Denda tunai telah diterima dari siswa</span>
+                    </label>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isPending}
+                        onClick={() => handleConfirmReturn(false)}
+                        className="border-rose-300 text-rose-700 hover:bg-rose-100"
+                      >
+                        Catat Tunggakan (Bayar Nanti)
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        disabled={!finePaidConfirmed || isPending}
+                        onClick={() => handleConfirmReturn(true)}
+                      >
+                        Konfirmasi Pengembalian &amp; Lunas
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: ANTREAN BOOKING & PANTAUAN PERPANJANGAN OTOMATIS */}
+      {activeTab === 'queue' && (
+        <div className="space-y-6">
+          <Card className="overflow-hidden">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <BookmarkCheck className="h-5 w-5 text-amber-600" />
+                Daftar Booking Aktif ({activeReservations.length})
+              </CardTitle>
+              <CardDescription>
+                Reservasi yang melewati batas 24 jam otomatis kedaluwarsa (lazy check). Klik
+                &ldquo;Proses Jadi Pinjaman&rdquo; saat siswa datang ke meja petugas.
+              </CardDescription>
+            </CardHeader>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="px-4 py-3">Siswa</th>
+                    <th className="px-4 py-3">Buku &amp; Unit</th>
+                    <th className="px-4 py-3">Lokasi Rak</th>
+                    <th className="px-4 py-3">Batas Ambil</th>
+                    <th className="px-4 py-3 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {activeReservations.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                        Tidak ada antrean booking aktif saat ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    activeReservations.map((r) => (
+                      <tr key={r.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-slate-900">{r.studentName}</p>
+                          <p className="font-mono text-xs text-slate-500">
+                            {r.studentUsername}
+                            {r.studentClassName ? ` • ${r.studentClassName}` : ''}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-medium text-slate-900">{r.bookTitle}</p>
+                          <Badge variant="warning" className="mt-0.5 font-mono">
+                            {r.copyCode}
+                          </Badge>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-600">{r.effectiveLocation}</td>
+                        <td className="px-4 py-3 text-xs text-slate-600">
+                          {formatDateTime(r.expiresAt)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex justify-end gap-1.5">
+                            <Button
+                              size="sm"
+                              onClick={() => handleProcessReservation(r)}
+                            >
+                              Proses Jadi Pinjaman
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={isPending}
+                              onClick={() => handleCancelReservation(r.id)}
+                              className="text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          {/* Pantauan Perpanjangan Otomatis */}
+          <Card className="overflow-hidden">
+            <CardHeader>
+              <CardTitle>Pantauan Perpanjangan Mandiri Otomatis (+3 Hari)</CardTitle>
+              <CardDescription>
+                Perpanjangan siswa disetujui otomatis oleh sistem bila memenuhi syarat. Tabel ini
+                bersifat pemantauan petugas.
+              </CardDescription>
+            </CardHeader>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="px-4 py-3">Kode Unit</th>
+                    <th className="px-4 py-3">Judul Buku</th>
+                    <th className="px-4 py-3">Siswa</th>
+                    <th className="px-4 py-3">Jatuh Tempo Baru</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {recentExtensions.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                        Belum ada pinjaman aktif yang diperpanjang.
+                      </td>
+                    </tr>
+                  ) : (
+                    recentExtensions.map((ext) => (
+                      <tr key={ext.id}>
+                        <td className="px-4 py-3 font-mono text-xs font-bold text-slate-900">
+                          {ext.copyCode}
+                        </td>
+                        <td className="px-4 py-3 text-slate-800">{ext.bookTitle}</td>
+                        <td className="px-4 py-3">
+                          <span className="font-medium text-slate-900">{ext.studentName}</span>{' '}
+                          <span className="font-mono text-xs text-slate-500">
+                            ({ext.studentUsername})
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-semibold text-blue-700">
+                          {formatDate(ext.dueDate)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* Dialog Cari Nama Siswa */}
+      <Dialog
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        title="Cari Siswa Berdasarkan Nama / NIM"
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-3">
+          <Input
+            autoFocus
+            value={searchTerm}
+            onChange={(e) => handleSearchStudents(e.target.value)}
+            placeholder="Ketik nama siswa atau NIM..."
+          />
+          <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+            {searchResults.length === 0 ? (
+              <p className="p-4 text-center text-xs text-slate-500">
+                {searchTerm.trim() ? 'Siswa tidak ditemukan.' : 'Mulai ketik nama atau NIM siswa.'}
+              </p>
+            ) : (
+              searchResults.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => {
+                    setSearchOpen(false);
+                    handleLookupStudent(s.username);
+                  }}
+                  className="flex w-full items-center justify-between px-3 py-2.5 text-left text-sm hover:bg-slate-50 cursor-pointer"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900">{s.fullName}</p>
+                    <p className="font-mono text-xs text-slate-500">
+                      {s.username}
+                      {s.className ? ` • ${s.className}` : ''}
+                    </p>
+                  </div>
+                  <UserCheck className="h-4 w-4 text-blue-700" />
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
