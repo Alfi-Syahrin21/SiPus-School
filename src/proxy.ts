@@ -11,8 +11,8 @@ export default auth((req) => {
   const role = session?.user?.role;
   const pathname = nextUrl.pathname;
 
-  // Biarkan endpoint Auth.js berjalan bebas
-  if (pathname.startsWith('/api/auth')) {
+  // Biarkan endpoint Auth.js & API route terautentikasi (validasi di handler) berjalan
+  if (pathname.startsWith('/api/auth') || pathname.startsWith('/api/cards')) {
     return NextResponse.next();
   }
 

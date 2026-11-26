@@ -1,19 +1,48 @@
 import { Role } from '@prisma/client';
+import QRCode from 'qrcode';
 import { requireRole } from '@/lib/auth';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { prisma } from '@/lib/prisma';
+import { DigitalMemberCard } from '@/components/digital-member-card';
 
 export default async function SiswaKartuDigitalPage() {
-  await requireRole([Role.SISWA]);
+  const sessionUser = await requireRole([Role.SISWA]);
+
+  const student = await prisma.user.findUnique({
+    where: { id: sessionUser.id },
+    select: {
+      username: true,
+      fullName: true,
+      className: true,
+      isActive: true,
+    },
+  });
+
+  const username = student?.username ?? sessionUser.username;
+  const qrDataUrl = await QRCode.toDataURL(username, {
+    width: 320,
+    margin: 1,
+    errorCorrectionLevel: 'M',
+  });
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Kartu Anggota Digital</CardTitle>
-        <CardDescription>Tampilan kartu QR Code Perpustakaan Sekolah &amp; unduh PDF CR80 — Fase 5.</CardDescription>
-      </CardHeader>
-      <CardContent className="text-sm text-slate-500">
-        Kartu QR digital dan tombol unduh PDF CR80 akan dibangun pada Fase 5.
-      </CardContent>
-    </Card>
+    <div className="space-y-6">
+      <div className="text-center">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          Kartu Anggota Digital
+        </h1>
+        <p className="text-sm text-slate-500">
+          Tunjukkan QR Code ini kepada petugas saat melakukan peminjaman atau pengambilan booking.
+        </p>
+      </div>
+
+      <DigitalMemberCard
+        fullName={student?.fullName ?? sessionUser.fullName}
+        username={username}
+        className={student?.className ?? sessionUser.className}
+        isActive={student?.isActive ?? true}
+        qrDataUrl={qrDataUrl}
+        showBrightnessHint
+      />
+    </div>
   );
 }
-

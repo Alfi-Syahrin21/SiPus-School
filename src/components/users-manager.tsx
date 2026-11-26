@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { Role } from '@prisma/client';
+import QRCode from 'qrcode';
 import { toast } from 'sonner';
 import {
   createUserAction,
@@ -19,6 +20,7 @@ import {
   toggleUserActiveAction,
   updateUserAction,
 } from '@/actions/users';
+import { DigitalMemberCard } from '@/components/digital-member-card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -64,6 +66,24 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
 
   const [resetTarget, setResetTarget] = useState<UserRow | null>(null);
   const [newPassword, setNewPassword] = useState('');
+
+  const [cardPreview, setCardPreview] = useState<{
+    user: UserRow;
+    qrDataUrl: string;
+  } | null>(null);
+
+  const handleOpenCardPreview = async (user: UserRow) => {
+    try {
+      const qrDataUrl = await QRCode.toDataURL(user.username, {
+        width: 320,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+      });
+      setCardPreview({ user, qrDataUrl });
+    } catch {
+      toast.error('Gagal membuat pratinjau QR Code.');
+    }
+  };
 
   const classOptions = useMemo(() => {
     const classes = new Set<string>();
@@ -305,12 +325,8 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() =>
-                                toast.info(
-                                  'Fitur pratinjau & ekspor PDF Kartu Anggota QR (CR80) akan diaktifkan pada Fase 5.'
-                                )
-                              }
-                              title="Kartu Anggota QR (CR80)"
+                              onClick={() => void handleOpenCardPreview(u)}
+                              title="Pratinjau & Cetak Kartu Anggota QR (CR80)"
                             >
                               <QrCode className="h-3.5 w-3.5" />
                               <span className="hidden xl:inline">Kartu QR</span>
@@ -494,6 +510,25 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      {/* Modal Pratinjau & Cetak Kartu Anggota QR (CR-001) */}
+      <Dialog
+        open={Boolean(cardPreview)}
+        onOpenChange={(open) => !open && setCardPreview(null)}
+        title="Kartu Anggota Perpustakaan (CR-001)"
+        description="Pratinjau kartu digital dan ekspor PDF siap cetak ukuran standar CR80 (85,6mm × 53,98mm)."
+        maxWidthClass="max-w-lg"
+      >
+        {cardPreview && (
+          <DigitalMemberCard
+            fullName={cardPreview.user.fullName}
+            username={cardPreview.user.username}
+            className={cardPreview.user.className}
+            isActive={cardPreview.user.isActive}
+            qrDataUrl={cardPreview.qrDataUrl}
+          />
+        )}
       </Dialog>
     </div>
   );
