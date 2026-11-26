@@ -67,6 +67,24 @@ export interface BorrowCartItem {
   fromReservationId: string | null;
 }
 
+export interface SwapCandidateInfo {
+  reservationId: string;
+  bookedByName: string;
+  bookedByUsername: string;
+  bookTitle: string;
+  targetCopyId: string;
+  targetCopyCode: string;
+  replacementCopyId: string;
+  replacementCopyCode: string;
+}
+
+export interface BorrowLookupResult {
+  ok: boolean;
+  error?: string;
+  data?: BorrowCartItem;
+  swapCandidate?: SwapCandidateInfo;
+}
+
 export interface ReturnLookupInfo {
   loanItemId: string;
   loanCode: string;
@@ -297,7 +315,7 @@ export async function lookupStudentAction(
 export async function lookupCopyForBorrowAction(
   copyCodeInput: string,
   studentId?: string
-): Promise<ActionResult<BorrowCartItem>> {
+): Promise<BorrowLookupResult> {
   await requireRole([Role.PETUGAS, Role.ADMIN]);
   await expireStaleReservations();
 
@@ -349,10 +367,41 @@ export async function lookupCopyForBorrowAction(
 
   if (copy.status === CopyStatus.RESERVED) {
     if (!activeRes || !studentId || activeRes.studentId !== studentId) {
+      if (activeRes) {
+        // Cek apakah ada unit lain dari judul yang sama yang masih AVAILABLE untuk Smart Swap
+        const replacement = await prisma.bookCopy.findFirst({
+          where: {
+            bookId: copy.bookId,
+            id: { not: copy.id },
+            status: CopyStatus.AVAILABLE,
+            condition: { not: 'HILANG' },
+          },
+          orderBy: [{ condition: 'asc' }, { copyCode: 'asc' }],
+          select: { id: true, copyCode: true },
+        });
+
+        if (replacement) {
+          return {
+            ok: false,
+            error: `Unit ${copy.copyCode} sedang di-booking oleh ${activeRes.student.fullName} (${activeRes.student.username}), tetapi unit ${replacement.copyCode} masih tersedia.`,
+            swapCandidate: {
+              reservationId: activeRes.id,
+              bookedByName: activeRes.student.fullName,
+              bookedByUsername: activeRes.student.username,
+              bookTitle: copy.book.title,
+              targetCopyId: copy.id,
+              targetCopyCode: copy.copyCode,
+              replacementCopyId: replacement.id,
+              replacementCopyCode: replacement.copyCode,
+            },
+          };
+        }
+      }
+
       return {
         ok: false,
         error: activeRes
-          ? `Unit ${copy.copyCode} sedang di-booking oleh ${activeRes.student.fullName} (${activeRes.student.username}).`
+          ? `Unit ${copy.copyCode} sedang di-booking oleh ${activeRes.student.fullName} (${activeRes.student.username}) dan tidak ada unit lain yang tersedia.`
           : `Unit ${copy.copyCode} sedang berstatus RESERVED.`,
       };
     }
@@ -398,6 +447,95 @@ export async function lookupCopyForBorrowAction(
       fromReservationId,
     },
   };
+}
+
+/**
+ * Smart Swap: Memindahkan reservasi aktif ke unit lain yang masih AVAILABLE
+ * agar unit yang sudah dibawa siswa peminjam dapat langsung masuk keranjang.
+ */
+export async function swapReservationAndLookupAction(payload: {
+  reservationId: string;
+  targetCopyId: string;
+  replacementCopyId: string;
+  studentId: string;
+}): Promise<BorrowLookupResult> {
+  const actor = await requireRole([Role.PETUGAS, Role.ADMIN]);
+  await expireStaleReservations();
+
+  try {
+    const swapRes = await prisma.$transaction(async (tx) => {
+      const reservation = await tx.reservation.findUnique({
+        where: { id: payload.reservationId },
+        include: { copy: true, student: true, book: true },
+      });
+
+      if (
+        !reservation ||
+        reservation.status !== ReservationStatus.ACTIVE ||
+        reservation.copyId !== payload.targetCopyId
+      ) {
+        throw new Error('Data booking tidak lagi aktif atau sudah berubah.');
+      }
+
+      const claimedReplacement = await tx.bookCopy.updateMany({
+        where: {
+          id: payload.replacementCopyId,
+          bookId: reservation.bookId,
+          status: CopyStatus.AVAILABLE,
+          condition: { not: 'HILANG' },
+        },
+        data: { status: CopyStatus.RESERVED },
+      });
+
+      if (claimedReplacement.count !== 1) {
+        throw new Error('Unit pengganti baru saja dipinjam atau di-booking orang lain.');
+      }
+
+      const replacementCopy = await tx.bookCopy.findUnique({
+        where: { id: payload.replacementCopyId },
+        select: { copyCode: true },
+      });
+
+      await tx.reservation.update({
+        where: { id: reservation.id },
+        data: { copyId: payload.replacementCopyId },
+      });
+
+      await tx.bookCopy.updateMany({
+        where: { id: payload.targetCopyId, status: CopyStatus.RESERVED },
+        data: { status: CopyStatus.AVAILABLE },
+      });
+
+      return {
+        reservationId: reservation.id,
+        bookTitle: reservation.book.title,
+        bookedByUsername: reservation.student.username,
+        oldCopyCode: reservation.copy.copyCode,
+        newCopyCode: replacementCopy?.copyCode ?? '',
+      };
+    });
+
+    await createAuditLog({
+      actorId: actor.id,
+      action: 'SWAP_RESERVATION_COPY',
+      entityType: 'RESERVATION',
+      entityId: swapRes.reservationId,
+      details: {
+        bookTitle: swapRes.bookTitle,
+        bookedByUsername: swapRes.bookedByUsername,
+        fromCopyCode: swapRes.oldCopyCode,
+        toCopyCode: swapRes.newCopyCode,
+      },
+    });
+
+    revalidateCirculationPaths();
+    return lookupCopyForBorrowAction(swapRes.oldCopyCode, payload.studentId);
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Gagal menukar unit booking.',
+    };
+  }
 }
 
 export async function createLoanTransactionAction(payload: {

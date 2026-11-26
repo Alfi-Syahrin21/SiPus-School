@@ -33,6 +33,11 @@ async function main() {
       value: '24',
       description: 'Batas waktu pengambilan buku hasil reservasi/booking (dalam jam)',
     },
+    {
+      key: 'max_active_bookings',
+      value: '2',
+      description: 'Batas maksimal booking buku aktif bersamaan per siswa',
+    },
   ];
 
   for (const cfg of configs) {

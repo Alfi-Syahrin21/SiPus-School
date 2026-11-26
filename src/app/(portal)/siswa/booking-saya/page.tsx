@@ -1,19 +1,36 @@
 import { Role } from '@prisma/client';
 import { requireRole } from '@/lib/auth';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { prisma } from '@/lib/prisma';
+import { expireStaleReservations } from '@/lib/reservations';
+import { StudentBookings, type StudentBookingRow } from '@/components/student-bookings';
 
 export default async function SiswaBookingPage() {
-  await requireRole([Role.SISWA]);
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Booking Saya</CardTitle>
-        <CardDescription>Status reservasi buku aktif dan batas waktu pengambilan 24 jam — Fase 4.</CardDescription>
-      </CardHeader>
-      <CardContent className="text-sm text-slate-500">
-        Daftar reservasi &amp; pembatalan mandiri akan dibangun pada Fase 4.
-      </CardContent>
-    </Card>
-  );
-}
+  const user = await requireRole([Role.SISWA]);
+  await expireStaleReservations();
 
+  const reservations = await prisma.reservation.findMany({
+    where: { studentId: user.id },
+    orderBy: [{ reservedAt: 'desc' }],
+    take: 20,
+    include: {
+      book: true,
+      copy: true,
+    },
+  });
+
+  const rows: StudentBookingRow[] = reservations.map((r) => ({
+    id: r.id,
+    bookId: r.bookId,
+    bookTitle: r.book.title,
+    author: r.book.author,
+    coverUrl: r.book.coverUrl,
+    copyCode: r.copy.copyCode,
+    effectiveLocation: r.copy.customLocation || r.book.shelfLocation,
+    isTextbook: r.book.isTextbook,
+    status: r.status,
+    reservedAt: r.reservedAt.toISOString(),
+    expiresAt: r.expiresAt.toISOString(),
+  }));
+
+  return <StudentBookings bookings={rows} />;
+}

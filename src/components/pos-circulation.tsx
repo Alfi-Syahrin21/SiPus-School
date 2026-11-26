@@ -23,9 +23,11 @@ import {
   lookupStudentAction,
   searchStudentsAction,
   settleUnpaidFineAction,
+  swapReservationAndLookupAction,
   type BorrowCartItem,
   type LookedUpStudent,
   type ReturnLookupInfo,
+  type SwapCandidateInfo,
 } from '@/actions/circulation';
 import { playErrorBeep, playSuccessBeep } from '@/lib/audio-feedback';
 import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils';
@@ -85,6 +87,7 @@ export function PosCirculation({
   const [student, setStudent] = useState<LookedUpStudent | null>(null);
   const [copyInput, setCopyInput] = useState('');
   const [cart, setCart] = useState<BorrowCartItem[]>([]);
+  const [swapCandidate, setSwapCandidate] = useState<SwapCandidateInfo | null>(null);
 
   // Student search dialog (dipakai Tab 1 Peminjaman & Tab 2 Pengembalian)
   const [searchOpen, setSearchOpen] = useState(false);
@@ -169,7 +172,11 @@ export function PosCirculation({
         const res = await lookupCopyForBorrowAction(normalized, student.id);
         if (!res.ok || !res.data) {
           playErrorBeep();
-          toast.error(res.error ?? 'Gagal menambahkan buku.');
+          if (res.swapCandidate) {
+            setSwapCandidate(res.swapCandidate);
+          } else {
+            toast.error(res.error ?? 'Gagal menambahkan buku.');
+          }
           setCopyInput('');
           copyInputRef.current?.focus();
           return;
@@ -184,6 +191,36 @@ export function PosCirculation({
     },
     [student, cart]
   );
+
+  const handleConfirmSwap = () => {
+    if (!student || !swapCandidate) return;
+    startTransition(async () => {
+      const res = await swapReservationAndLookupAction({
+        reservationId: swapCandidate.reservationId,
+        targetCopyId: swapCandidate.targetCopyId,
+        replacementCopyId: swapCandidate.replacementCopyId,
+        studentId: student.id,
+      });
+
+      if (!res.ok || !res.data) {
+        playErrorBeep();
+        toast.error(res.error ?? 'Gagal menukar unit booking.');
+        setSwapCandidate(null);
+        return;
+      }
+
+      const swappedItem = res.data;
+      playSuccessBeep();
+      toast.success(
+        `Booking dipindahkan ke ${swapCandidate.replacementCopyCode}. Unit ${swapCandidate.targetCopyCode} masuk keranjang.`
+      );
+      setCart((prev) =>
+        prev.some((c) => c.copyId === swappedItem.copyId) ? prev : [...prev, swappedItem]
+      );
+      setSwapCandidate(null);
+      setTimeout(() => copyInputRef.current?.focus(), 60);
+    });
+  };
 
   const handleSaveLoan = useCallback(() => {
     if (!student || cart.length === 0 || isPending) return;
@@ -213,14 +250,14 @@ export function PosCirculation({
       if (e.key === 'F2') {
         e.preventDefault();
         handleSaveLoan();
-      } else if (e.key === 'Escape' && !searchOpen) {
+      } else if (e.key === 'Escape' && !searchOpen && !swapCandidate) {
         e.preventDefault();
         resetBorrowFlow();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, searchOpen, handleSaveLoan, resetBorrowFlow]);
+  }, [activeTab, searchOpen, swapCandidate, handleSaveLoan, resetBorrowFlow]);
 
   const handleSettleFine = (loanItemId: string) => {
     if (!student) return;
@@ -1108,6 +1145,46 @@ export function PosCirculation({
             )}
           </div>
         </div>
+      </Dialog>
+
+      {/* Dialog Smart Swap Unit Booking */}
+      <Dialog
+        open={Boolean(swapCandidate)}
+        onOpenChange={(open) => !open && setSwapCandidate(null)}
+        title="Unit Sedang Di-Booking Siswa Lain"
+        description="Tersedia unit pengganti dari judul yang sama untuk ditukar otomatis."
+        maxWidthClass="max-w-md"
+      >
+        {swapCandidate && (
+          <div className="space-y-4">
+            <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950">
+              <p className="font-semibold text-sm">{swapCandidate.bookTitle}</p>
+              <p>
+                Unit <span className="font-mono font-bold">{swapCandidate.targetCopyCode}</span>{' '}
+                saat ini dikunci untuk booking oleh{' '}
+                <strong>{swapCandidate.bookedByName}</strong> (
+                <span className="font-mono">{swapCandidate.bookedByUsername}</span>).
+              </p>
+              <p>
+                Masih ada unit{' '}
+                <span className="font-mono font-bold">{swapCandidate.replacementCopyCode}</span>{' '}
+                yang tersedia di rak. Tukar booking milik {swapCandidate.bookedByName} ke{' '}
+                <span className="font-mono font-bold">{swapCandidate.replacementCopyCode}</span>{' '}
+                agar <span className="font-mono font-bold">{swapCandidate.targetCopyCode}</span>{' '}
+                bisa langsung dipinjam sekarang?
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setSwapCandidate(null)}>
+                Batal (Ambil Unit Lain)
+              </Button>
+              <Button disabled={isPending} onClick={handleConfirmSwap}>
+                {isPending ? 'Menukar...' : 'Tukar & Pinjamkan'}
+              </Button>
+            </div>
+          </div>
+        )}
       </Dialog>
     </div>
   );

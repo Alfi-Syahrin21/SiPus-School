@@ -6,6 +6,7 @@ export interface LibraryConfigValues {
   finePerDay: number;
   maxFineAmount: number;
   bookingExpiryHours: number;
+  maxActiveBookings: number;
 }
 
 export const DEFAULT_LIBRARY_CONFIG: LibraryConfigValues = {
@@ -14,6 +15,7 @@ export const DEFAULT_LIBRARY_CONFIG: LibraryConfigValues = {
   finePerDay: 500,
   maxFineAmount: 100000,
   bookingExpiryHours: 24,
+  maxActiveBookings: 2,
 };
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
@@ -50,6 +52,9 @@ export async function getLibraryConfig(): Promise<LibraryConfigValues> {
       map.get('booking_expiry_hours'),
       DEFAULT_LIBRARY_CONFIG.bookingExpiryHours
     ),
+    maxActiveBookings: parsePositiveInt(
+      map.get('max_active_bookings'),
+      DEFAULT_LIBRARY_CONFIG.maxActiveBookings
+    ),
   };
 }
-
