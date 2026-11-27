@@ -1,12 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
   BookmarkCheck,
   CheckCircle2,
   Loader2,
+  PackageCheck,
   RotateCcw,
   Search,
   Trash2,
@@ -16,16 +17,19 @@ import {
 import { toast } from 'sonner';
 import {
   cancelReservationByStaffAction,
-  confirmReturnAction,
+  confirmBatchReturnAction,
   createLoanTransactionAction,
+  lookupAllStudentReturnsAction,
   lookupCopyForBorrowAction,
   lookupLoanForReturnAction,
   lookupStudentAction,
+  resolveLostBookAction,
   searchStudentsAction,
   settleUnpaidFineAction,
   swapReservationAndLookupAction,
   type BorrowCartItem,
   type LookedUpStudent,
+  type ReturnConditionChoice,
   type ReturnLookupInfo,
   type SwapCandidateInfo,
 } from '@/actions/circulation';
@@ -38,6 +42,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 
 export interface ActiveReservationRow {
   id: string;
@@ -69,6 +74,10 @@ interface PosCirculationProps {
   initialCopyCode?: string;
 }
 
+interface ReturnQueueItem extends ReturnLookupInfo {
+  selectedCondition: ReturnConditionChoice;
+}
+
 type PosTab = 'borrow' | 'return' | 'queue';
 
 export function PosCirculation({
@@ -97,12 +106,13 @@ export function PosCirculation({
     { id: string; username: string; fullName: string; className: string | null }[]
   >([]);
 
-  // Tab 2: Return state
+  // Tab 2: Batch & Single Return state
   const returnInputRef = useRef<HTMLInputElement>(null);
   const [returnCodeInput, setReturnCodeInput] = useState('');
   const [returnNimInput, setReturnNimInput] = useState('');
   const [returnStudent, setReturnStudent] = useState<LookedUpStudent | null>(null);
-  const [returnInfo, setReturnInfo] = useState<ReturnLookupInfo | null>(null);
+  const [returnStudentLoans, setReturnStudentLoans] = useState<ReturnLookupInfo[]>([]);
+  const [returnQueue, setReturnQueue] = useState<ReturnQueueItem[]>([]);
   const [finePaidConfirmed, setFinePaidConfirmed] = useState(false);
 
   const resetBorrowFlow = useCallback(() => {
@@ -141,7 +151,6 @@ export function PosCirculation({
     });
   }, []);
 
-  // Auto-load jika ada query param dari halaman lain (atau reload)
   useEffect(() => {
     if (initialStudentNim) {
       handleLookupStudent(initialStudentNim, initialCopyCode);
@@ -153,7 +162,7 @@ export function PosCirculation({
     (codeValue: string) => {
       if (!student) {
         playErrorBeep();
-        toast.error('Scan atau masukkan NIM siswa terlebih dahulu.');
+        toast.error('Scan atau masukkan ID siswa terlebih dahulu.');
         studentInputRef.current?.focus();
         return;
       }
@@ -243,26 +252,28 @@ export function PosCirculation({
     });
   }, [student, cart, isPending, resetBorrowFlow]);
 
-  // Shortcut F2 (Simpan Peminjaman) & Esc (Batal)
-  useEffect(() => {
-    if (activeTab !== 'borrow') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F2') {
-        e.preventDefault();
-        handleSaveLoan();
-      } else if (e.key === 'Escape' && !searchOpen && !swapCandidate) {
-        e.preventDefault();
-        resetBorrowFlow();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, searchOpen, swapCandidate, handleSaveLoan, resetBorrowFlow]);
-
   const handleSettleFine = (loanItemId: string) => {
     if (!student) return;
     startTransition(async () => {
       const res = await settleUnpaidFineAction(loanItemId);
+      if (!res.ok) {
+        playErrorBeep();
+        toast.error(res.error);
+        return;
+      }
+      playSuccessBeep();
+      toast.success(res.message);
+      const refreshed = await lookupStudentAction(student.username);
+      if (refreshed.ok && refreshed.data) {
+        setStudent(refreshed.data);
+      }
+    });
+  };
+
+  const handleResolveLostBook = (loanItemId: string) => {
+    if (!student) return;
+    startTransition(async () => {
+      const res = await resolveLostBookAction(loanItemId);
       if (!res.ok) {
         playErrorBeep();
         toast.error(res.error);
@@ -291,67 +302,167 @@ export function PosCirculation({
     });
   };
 
-  const handleLookupReturnStudent = (nimValue: string) => {
+  const toReturnQueueItem = (info: ReturnLookupInfo): ReturnQueueItem => ({
+    ...info,
+    selectedCondition: info.currentCondition === 'RUSAK_RINGAN' ? 'RUSAK_RINGAN' : 'BAIK',
+  });
+
+  const handleAddCopyToReturnQueue = (codeValue: string) => {
+    const normalized = codeValue.trim().toUpperCase();
+    if (!normalized) return;
+
+    if (returnQueue.some((i) => i.copyCode === normalized)) {
+      playErrorBeep();
+      toast.warning(`Unit ${normalized} sudah ada dalam daftar pengembalian.`);
+      setReturnCodeInput('');
+      return;
+    }
+
     startTransition(async () => {
-      const res = await lookupStudentAction(nimValue);
+      const res = await lookupLoanForReturnAction(normalized);
+      if (!res.ok || !res.data) {
+        playErrorBeep();
+        toast.error(res.error ?? 'Pinjaman aktif tidak ditemukan.');
+        setReturnCodeInput('');
+        return;
+      }
+      const item = toReturnQueueItem(res.data);
+      playSuccessBeep();
+      setReturnQueue((prev) => [...prev, item]);
+      setReturnCodeInput('');
+      setFinePaidConfirmed(false);
+      returnInputRef.current?.focus();
+    });
+  };
+
+  const handleLookupReturnStudent = (usernameVal: string) => {
+    startTransition(async () => {
+      const res = await lookupAllStudentReturnsAction(usernameVal);
       if (!res.ok || !res.data) {
         playErrorBeep();
         toast.error(res.error ?? 'Siswa tidak ditemukan.');
         setReturnStudent(null);
+        setReturnStudentLoans([]);
         return;
       }
       playSuccessBeep();
-      setReturnStudent(res.data);
-      setReturnNimInput(res.data.username);
+      setReturnStudent(res.data.student);
+      setReturnStudentLoans(res.data.returnItems);
+      setReturnNimInput(res.data.student.username);
     });
   };
 
-  const handleLookupReturn = (codeValue: string) => {
-    startTransition(async () => {
-      const res = await lookupLoanForReturnAction(codeValue);
-      if (!res.ok || !res.data) {
-        playErrorBeep();
-        toast.error(res.error ?? 'Pinjaman aktif tidak ditemukan.');
-        setReturnInfo(null);
+  const handleAddStudentLoanToQueue = (info: ReturnLookupInfo) => {
+    if (returnQueue.some((i) => i.loanItemId === info.loanItemId)) {
+      toast.info(`${info.copyCode} sudah berada di daftar pengembalian.`);
+      return;
+    }
+    playSuccessBeep();
+    setReturnQueue((prev) => [...prev, toReturnQueueItem(info)]);
+    setFinePaidConfirmed(false);
+  };
+
+  const handleAddAllStudentLoansToQueue = () => {
+    const newItems = returnStudentLoans
+      .filter((l) => !returnQueue.some((q) => q.loanItemId === l.loanItemId))
+      .map(toReturnQueueItem);
+
+    if (newItems.length === 0) {
+      toast.info('Semua buku aktif siswa ini sudah berada di daftar pengembalian.');
+      return;
+    }
+
+    playSuccessBeep();
+    setReturnQueue((prev) => [...prev, ...newItems]);
+    setFinePaidConfirmed(false);
+    toast.success(`${newItems.length} buku dimasukkan ke daftar pengembalian.`);
+  };
+
+  const totalReturnFine = useMemo(
+    () => returnQueue.reduce((sum, item) => sum + item.fineAmount, 0),
+    [returnQueue]
+  );
+
+  const handleConfirmBatchReturn = useCallback(
+    (payFineNow: boolean) => {
+      if (returnQueue.length === 0 || isPending) return;
+      if (totalReturnFine > 0 && payFineNow && !finePaidConfirmed) {
+        toast.error('Centang konfirmasi penerimaan denda tunai terlebih dahulu.');
+        return;
+      }
+
+      startTransition(async () => {
+        const res = await confirmBatchReturnAction({
+          items: returnQueue.map((i) => ({
+            loanItemId: i.loanItemId,
+            returnCondition: i.selectedCondition,
+          })),
+          payFineNow,
+        });
+
+        if (!res.ok) {
+          playErrorBeep();
+          toast.error(res.error ?? 'Gagal memproses pengembalian.');
+          return;
+        }
+
+        playSuccessBeep();
+        toast.success(res.message);
+        setReturnQueue([]);
         setReturnCodeInput('');
-        return;
-      }
-      playSuccessBeep();
-      setReturnInfo(res.data);
-      setFinePaidConfirmed(false);
-    });
-  };
+        setFinePaidConfirmed(false);
 
-  const handleConfirmReturn = (payFineNow: boolean) => {
-    if (!returnInfo) return;
-    startTransition(async () => {
-      const res = await confirmReturnAction({
-        loanItemId: returnInfo.loanItemId,
-        payFineNow,
+        if (returnStudent) {
+          const refreshed = await lookupAllStudentReturnsAction(returnStudent.username);
+          if (refreshed.ok && refreshed.data) {
+            setReturnStudent(refreshed.data.student);
+            setReturnStudentLoans(refreshed.data.returnItems);
+          }
+        }
+
+        setTimeout(() => returnInputRef.current?.focus(), 60);
       });
+    },
+    [returnQueue, isPending, totalReturnFine, finePaidConfirmed, returnStudent]
+  );
 
-      if (!res.ok) {
-        playErrorBeep();
-        toast.error(res.error ?? 'Gagal mengonfirmasi pengembalian.');
-        return;
-      }
-
-      playSuccessBeep();
-      toast.success(res.message);
-      setReturnInfo(null);
-      setReturnCodeInput('');
-      setFinePaidConfirmed(false);
-
-      if (returnStudent) {
-        const refreshed = await lookupStudentAction(returnStudent.username);
-        if (refreshed.ok && refreshed.data) {
-          setReturnStudent(refreshed.data);
+  // Shortcut F2 & Esc
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeTab === 'borrow') {
+        if (e.key === 'F2') {
+          e.preventDefault();
+          handleSaveLoan();
+        } else if (e.key === 'Escape' && !searchOpen && !swapCandidate) {
+          e.preventDefault();
+          resetBorrowFlow();
+        }
+      } else if (activeTab === 'return') {
+        if (e.key === 'F2' && returnQueue.length > 0) {
+          e.preventDefault();
+          if (totalReturnFine === 0 || finePaidConfirmed) {
+            handleConfirmBatchReturn(totalReturnFine > 0);
+          }
+        } else if (e.key === 'Escape' && !searchOpen) {
+          e.preventDefault();
+          setReturnQueue([]);
+          setFinePaidConfirmed(false);
         }
       }
-
-      setTimeout(() => returnInputRef.current?.focus(), 60);
-    });
-  };
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeTab,
+    searchOpen,
+    swapCandidate,
+    handleSaveLoan,
+    resetBorrowFlow,
+    returnQueue.length,
+    totalReturnFine,
+    finePaidConfirmed,
+    handleConfirmBatchReturn,
+  ]);
 
   const handleProcessReservation = (row: ActiveReservationRow) => {
     setActiveTab('borrow');
@@ -375,12 +486,9 @@ export function PosCirculation({
     <div className="space-y-6">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            POS Sirkulasi Cepat
-          </h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">POS Sirkulasi</h1>
           <p className="text-sm text-slate-500">
-            Mendukung USB Barcode/QR Scanner &amp; input kode singkat{' '}
-            <span className="font-mono font-semibold">BKA-0001</span> (&lt; 15 detik).
+            Mendukung USB Barcode/QR Scanner dan input manual kode eksemplar.
           </p>
         </div>
 
@@ -399,7 +507,7 @@ export function PosCirculation({
                 : 'text-slate-600 hover:bg-slate-100'
             )}
           >
-            1. Peminjaman Cepat
+            1. Peminjaman
           </button>
           <button
             type="button"
@@ -436,16 +544,16 @@ export function PosCirculation({
         </div>
       </div>
 
-      {/* TAB 1: PEMINJAMAN CEPAT */}
+      {/* TAB 1: PEMINJAMAN */}
       {activeTab === 'borrow' && (
         <div className="grid gap-6 lg:grid-cols-12">
-          {/* Kolom Kiri (40% = 5 cols): Identitas Siswa */}
+          {/* Kolom Kiri: Identitas Siswa */}
           <div className="space-y-4 lg:col-span-5">
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">Langkah 1: Identitas Siswa</CardTitle>
                 <CardDescription>
-                  Scan QR Kartu Anggota atau ketik NIM siswa lalu tekan Enter.
+                  Scan QR Kartu Anggota atau masukkan ID/Username siswa lalu tekan Enter.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -455,7 +563,7 @@ export function PosCirculation({
                     value={nimInput}
                     onChange={setNimInput}
                     onScanSubmit={(val) => handleLookupStudent(val)}
-                    placeholder="Scan QR / Ketik NIM siswa..."
+                    placeholder="Scan QR / Ketik ID siswa..."
                     autoFocus
                     className="flex-1"
                   />
@@ -479,7 +587,7 @@ export function PosCirculation({
                       <div>
                         <p className="text-base font-bold text-slate-900">{student.fullName}</p>
                         <p className="font-mono text-xs text-slate-600">
-                          NIM: {student.username}
+                          ID: {student.username}
                           {student.className ? ` • ${student.className}` : ''}
                         </p>
                       </div>
@@ -508,8 +616,9 @@ export function PosCirculation({
                         <div className="flex items-start gap-2 font-semibold">
                           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                           <span>
-                            Siswa memiliki denda tertunggak / pinjaman terlambat. Peminjaman baru
-                            diblokir, kecuali <strong>Buku Paket Belajar</strong>.
+                            Siswa memiliki tunggakan denda, keterlambatan, atau tanggungan buku
+                            hilang. Peminjaman baru diblokir, kecuali{' '}
+                            <strong>Buku Paket Belajar</strong>.
                           </span>
                         </div>
 
@@ -551,10 +660,32 @@ export function PosCirculation({
                             </Button>
                           </div>
                         ))}
+
+                        {student.unresolvedLostBooks.map((lost) => (
+                          <div
+                            key={lost.loanItemId}
+                            className="flex items-center justify-between gap-2 rounded bg-white/90 px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-medium">
+                                Hilang: <span className="font-mono">{lost.copyCode}</span> •{' '}
+                                {lost.bookTitle}
+                              </p>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="default"
+                              disabled={isPending}
+                              onClick={() => handleResolveLostBook(lost.loanItemId)}
+                              className="h-7 shrink-0 px-2 text-[11px]"
+                            >
+                              Sudah Diganti
+                            </Button>
+                          </div>
+                        ))}
                       </div>
                     )}
 
-                    {/* Daftar Booking Siswa yang bisa langsung ditambahkan */}
                     {student.activeReservations.length > 0 && (
                       <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3">
                         <p className="text-xs font-semibold text-amber-900">
@@ -576,7 +707,9 @@ export function PosCirculation({
                               onClick={() => handleAddCopyToCart(r.copyCode)}
                               className="h-7 shrink-0 text-[11px]"
                             >
-                              {cart.some((c) => c.copyCode === r.copyCode) ? 'Di Keranjang' : '+ Tambah'}
+                              {cart.some((c) => c.copyCode === r.copyCode)
+                                ? 'Di Keranjang'
+                                : '+ Tambah'}
                             </Button>
                           </div>
                         ))}
@@ -588,17 +721,18 @@ export function PosCirculation({
             </Card>
           </div>
 
-          {/* Kolom Kanan (60% = 7 cols): Scan Buku & Keranjang */}
+          {/* Kolom Kanan: Scan Buku & Keranjang */}
           <div className="lg:col-span-7">
             <Card className="flex h-full flex-col justify-between">
               <div>
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base">
-                    Langkah 2: Scan / Input Eksemplar Buku
+                    Langkah 2: Pindai / Input Eksemplar Buku
                   </CardTitle>
                   <CardDescription>
-                    Scan barcode unit secara beruntun (tanpa batas jumlah buku). Tekan{' '}
-                    <span className="font-mono font-semibold">F2</span> untuk menyimpan.
+                    Scan barcode unit secara beruntun. Buku Paket Belajar otomatis tanpa jatuh
+                    tempo &amp; bebas denda. Tekan <span className="font-mono font-semibold">F2</span>{' '}
+                    untuk menyimpan.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
@@ -612,7 +746,7 @@ export function PosCirculation({
                       disabled={!student}
                       placeholder={
                         student
-                          ? 'Scan barcode / ketik kode (misal: BKA-0001)...'
+                          ? 'Scan barcode / ketik kode eksemplar...'
                           : 'Pilih siswa terlebih dahulu di Langkah 1...'
                       }
                       className="flex-1"
@@ -631,7 +765,7 @@ export function PosCirculation({
                     <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
                       <span>Keranjang Peminjaman ({cart.length} Item)</span>
                       {student && (
-                        <span>Durasi: {student.loanDurationDays} Hari Kalender</span>
+                        <span>Durasi Reguler: {student.loanDurationDays} Hari Kalender</span>
                       )}
                     </div>
 
@@ -663,10 +797,19 @@ export function PosCirculation({
                                 {item.title}
                               </p>
                               <p className="text-xs text-slate-500">
-                                Rak: {item.effectiveLocation} • Jatuh Tempo:{' '}
-                                <strong className="text-slate-700">
-                                  {formatDate(item.dueDateIso)}
-                                </strong>
+                                Rak: {item.effectiveLocation} •{' '}
+                                {item.dueDateIso ? (
+                                  <>
+                                    Jatuh Tempo:{' '}
+                                    <strong className="text-slate-700">
+                                      {formatDate(item.dueDateIso)}
+                                    </strong>
+                                  </>
+                                ) : (
+                                  <strong className="text-sky-700">
+                                    Pinjaman Paket (Tanpa Batas Tempo &amp; Denda)
+                                  </strong>
+                                )}
                               </p>
                             </div>
                             <button
@@ -709,16 +852,17 @@ export function PosCirculation({
         </div>
       )}
 
-      {/* TAB 2: PENGEMBALIAN */}
+      {/* TAB 2: PENGEMBALIAN (MENDUKUNG BATCH CEPAT + KONDISI BUKU) */}
       {activeTab === 'return' && (
-        <div className="mx-auto max-w-5xl space-y-5">
+        <div className="mx-auto max-w-6xl space-y-5">
           <div className="grid gap-4 md:grid-cols-2">
-            {/* Cara 1: Scan Kode Buku Langsung */}
+            {/* Metode 1: Pindai Barcode Eksemplar */}
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-base">Cara 1 (Kilat): Scan Kode Buku</CardTitle>
+                <CardTitle className="text-base">Pindai Kode Eksemplar Buku</CardTitle>
                 <CardDescription>
-                  Scan barcode unit buku langsung tanpa perlu kartu siswa.
+                  Pindai barcode buku secara beruntun untuk memasukkan satu atau banyak buku
+                  sekaligus ke daftar pengembalian.
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex gap-2">
@@ -726,30 +870,29 @@ export function PosCirculation({
                   inputRef={returnInputRef}
                   value={returnCodeInput}
                   onChange={setReturnCodeInput}
-                  onScanSubmit={handleLookupReturn}
+                  onScanSubmit={handleAddCopyToReturnQueue}
                   uppercase
                   autoFocus
-                  placeholder="Scan / ketik kode (misal: BKA-0001)..."
+                  placeholder="Scan barcode atau ketik kode eksemplar..."
                   className="flex-1"
                 />
                 <Button
                   variant="primary"
                   disabled={!returnCodeInput.trim() || isPending}
-                  onClick={() => handleLookupReturn(returnCodeInput)}
+                  onClick={() => handleAddCopyToReturnQueue(returnCodeInput)}
                 >
-                  Cek Buku
+                  Tambah
                 </Button>
               </CardContent>
             </Card>
 
-            {/* Cara 2: Cari / Scan NIM Siswa untuk Lihat Daftar Pinjaman */}
+            {/* Metode 2: Cari Berdasarkan Identitas Siswa */}
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-base">
-                  Cara 2 (Opsional): Cari Daftar Pinjaman Siswa
-                </CardTitle>
+                <CardTitle className="text-base">Cari Berdasarkan Akun Siswa</CardTitle>
                 <CardDescription>
-                  Scan QR / ketik NIM siswa untuk melihat semua buku yang sedang dipinjam.
+                  Pindai kartu atau cari nama siswa untuk memilih dari daftar buku yang sedang
+                  dipinjam (mendukung pengembalian massal).
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex gap-2">
@@ -757,7 +900,7 @@ export function PosCirculation({
                   value={returnNimInput}
                   onChange={setReturnNimInput}
                   onScanSubmit={handleLookupReturnStudent}
-                  placeholder="Scan QR / ketik NIM siswa..."
+                  placeholder="Scan QR / Ketik ID siswa..."
                   className="flex-1"
                 />
                 <Button
@@ -776,194 +919,299 @@ export function PosCirculation({
             </Card>
           </div>
 
-          {/* Daftar Buku yang Sedang Dipinjam Siswa (Jika Cara 2 Digunakan) */}
+          {/* Daftar Pinjaman Siswa (Jika Pencarian Siswa Dipakai) */}
           {returnStudent && (
             <Card className="overflow-hidden">
-              <CardHeader className="flex flex-row items-center justify-between border-b border-slate-100 pb-3">
+              <CardHeader className="flex flex-col gap-3 border-b border-slate-100 pb-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <CardTitle className="text-base">
                     Pinjaman Aktif: {returnStudent.fullName}
                   </CardTitle>
                   <CardDescription className="font-mono text-xs">
-                    NIM: {returnStudent.username}
+                    ID: {returnStudent.username}
                     {returnStudent.className ? ` • ${returnStudent.className}` : ''}
                   </CardDescription>
                 </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setReturnStudent(null);
-                    setReturnNimInput('');
-                  }}
-                >
-                  <X className="h-4 w-4" />
-                  Tutup
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {returnStudentLoans.length > 0 && (
+                    <Button
+                      size="sm"
+                      variant="default"
+                      onClick={handleAddAllStudentLoansToQueue}
+                    >
+                      <PackageCheck className="h-4 w-4" />
+                      Masukkan Semua ({returnStudentLoans.length})
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setReturnStudent(null);
+                      setReturnStudentLoans([]);
+                      setReturnNimInput('');
+                    }}
+                  >
+                    <X className="h-4 w-4" />
+                    Tutup
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent className="p-0">
-                {returnStudent.activeLoans.length === 0 ? (
+                {returnStudentLoans.length === 0 ? (
                   <p className="py-6 text-center text-sm text-slate-500">
                     Siswa ini tidak memiliki pinjaman buku aktif saat ini.
                   </p>
                 ) : (
-                  <div className="divide-y divide-slate-100">
-                    {returnStudent.activeLoans.map((loan) => (
-                      <div
-                        key={loan.loanItemId}
-                        className="flex flex-col gap-3 px-5 py-3 sm:flex-row sm:items-center sm:justify-between"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-xs font-bold text-blue-700">
-                              {loan.copyCode}
-                            </span>
-                            {loan.isTextbook && <Badge variant="info">Buku Paket</Badge>}
-                            {loan.isOverdue ? (
-                              <Badge variant="danger">
-                                Telat {loan.overdueDays}h • {formatCurrency(loan.estimatedFine)}
-                              </Badge>
-                            ) : (
-                              <Badge variant="success">Tepat Waktu</Badge>
-                            )}
-                          </div>
-                          <p className="mt-0.5 truncate text-sm font-semibold text-slate-900">
-                            {loan.bookTitle}
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            Jatuh Tempo: {formatDate(loan.dueDate)}
-                          </p>
-                        </div>
-
-                        <Button
-                          size="sm"
-                          disabled={isPending}
-                          onClick={() => handleLookupReturn(loan.copyCode)}
-                          className="shrink-0"
+                  <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                    {returnStudentLoans.map((loan) => {
+                      const inQueue = returnQueue.some((q) => q.loanItemId === loan.loanItemId);
+                      return (
+                        <div
+                          key={loan.loanItemId}
+                          className="flex flex-col gap-2 px-5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                         >
-                          Kembalikan
-                        </Button>
-                      </div>
-                    ))}
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-blue-700">
+                                {loan.copyCode}
+                              </span>
+                              {loan.isTextbook && <Badge variant="info">Buku Paket</Badge>}
+                              {loan.isOverdue ? (
+                                <Badge variant="danger">
+                                  Telat {loan.overdueDays}h • {formatCurrency(loan.fineAmount)}
+                                </Badge>
+                              ) : (
+                                <Badge variant="success">
+                                  {loan.isTextbook ? 'Bebas Denda' : 'Tepat Waktu'}
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="truncate text-sm font-medium text-slate-900">
+                              {loan.bookTitle}
+                            </p>
+                          </div>
+
+                          <Button
+                            size="sm"
+                            variant={inQueue ? 'secondary' : 'outline'}
+                            disabled={inQueue || isPending}
+                            onClick={() => handleAddStudentLoanToQueue(loan)}
+                            className="shrink-0"
+                          >
+                            {inQueue ? 'Sudah di Daftar' : '+ Tambah ke Pengembalian'}
+                          </Button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>
             </Card>
           )}
 
-          {returnInfo && (
-            <Card className="overflow-hidden">
-              <CardContent className="space-y-5 p-6">
-                <div className="flex flex-col gap-4 sm:flex-row">
-                  <div className="aspect-[3/4] w-24 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-200">
-                    <BookCover coverUrl={returnInfo.coverUrl} title={returnInfo.bookTitle} />
-                  </div>
-                  <div className="flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="info">{returnInfo.copyCode}</Badge>
-                      <span className="font-mono text-xs text-slate-400">
-                        {returnInfo.loanCode}
-                      </span>
-                    </div>
-                    <h2 className="text-lg font-bold text-slate-900">{returnInfo.bookTitle}</h2>
-                    <p className="text-xs text-slate-500">
-                      {returnInfo.author} • Rak: {returnInfo.effectiveLocation}
-                    </p>
+          {/* Keranjang / Daftar Pengembalian (Batch & Single) */}
+          <Card className="overflow-hidden">
+            <CardHeader className="flex flex-col gap-3 border-b border-slate-200 bg-white sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle>Daftar Pengembalian ({returnQueue.length} Buku)</CardTitle>
+                <CardDescription>
+                  Kondisi default otomatis mengikuti kondisi awal buku. Ubah dropdown hanya pada
+                  buku yang mulai usang/rusak atau hilang.
+                </CardDescription>
+              </div>
+              {returnQueue.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-slate-500">Set Semua:</span>
+                  <Select
+                    value=""
+                    onChange={(e) => {
+                      const val = e.target.value as ReturnConditionChoice;
+                      if (!val) return;
+                      setReturnQueue((prev) =>
+                        prev.map((item) => ({ ...item, selectedCondition: val }))
+                      );
+                    }}
+                    className="h-8 w-44 text-xs"
+                  >
+                    <option value="">Pilih kondisi massal...</option>
+                    <option value="BAIK">Semua BAIK</option>
+                    <option value="RUSAK_RINGAN">Semua Mulai Usang</option>
+                  </Select>
+                </div>
+              )}
+            </CardHeader>
 
-                    <div className="mt-2 grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-3">
-                      <div>
-                        <p className="text-slate-500">Peminjam</p>
-                        <p className="font-semibold text-slate-900">{returnInfo.studentName}</p>
-                        <p className="font-mono text-[11px] text-slate-500">
-                          {returnInfo.studentUsername}
-                          {returnInfo.studentClassName ? ` • ${returnInfo.studentClassName}` : ''}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-slate-500">Tanggal Pinjam</p>
-                        <p className="font-semibold text-slate-900">
-                          {formatDate(returnInfo.borrowedAt)}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-slate-500">Jatuh Tempo</p>
-                        <p className="font-semibold text-slate-900">
-                          {formatDate(returnInfo.dueDate)}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
+            {returnQueue.length === 0 ? (
+              <div className="py-12 text-center text-sm text-slate-500">
+                Pindai barcode buku atau pilih buku dari akun siswa untuk memulai pengembalian.
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        <th className="px-4 py-3">Kode &amp; Judul Buku</th>
+                        <th className="px-4 py-3">Peminjam</th>
+                        <th className="px-4 py-3">Status &amp; Denda</th>
+                        <th className="px-4 py-3">Kondisi Saat Kembali</th>
+                        <th className="w-12 px-4 py-3 text-right">Hapus</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {returnQueue.map((item) => (
+                        <tr key={item.loanItemId} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-blue-700">
+                                {item.copyCode}
+                              </span>
+                              {item.isTextbook && <Badge variant="info">Buku Paket</Badge>}
+                            </div>
+                            <p className="font-medium text-slate-900">{item.bookTitle}</p>
+                            <p className="text-[11px] text-slate-400">
+                              Pinjam: {formatDate(item.borrowedAt)}
+                              {item.dueDate ? ` • Tempo: ${formatDate(item.dueDate)}` : ''}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-slate-900">{item.studentName}</p>
+                            <p className="font-mono text-xs text-slate-500">
+                              {item.studentUsername}
+                              {item.studentClassName ? ` • ${item.studentClassName}` : ''}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3">
+                            {item.isOverdue ? (
+                              <div>
+                                <Badge variant="danger">Telat {item.overdueDays}h</Badge>
+                                <p className="mt-1 font-mono text-xs font-bold text-rose-700">
+                                  {formatCurrency(item.fineAmount)}
+                                </p>
+                              </div>
+                            ) : (
+                              <Badge variant="success">
+                                {item.isTextbook ? 'Bebas Denda' : 'Tepat Waktu'}
+                              </Badge>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <Select
+                              value={item.selectedCondition}
+                              onChange={(e) => {
+                                const next = e.target.value as ReturnConditionChoice;
+                                setReturnQueue((prev) =>
+                                  prev.map((q) =>
+                                    q.loanItemId === item.loanItemId
+                                      ? { ...q, selectedCondition: next }
+                                      : q
+                                  )
+                                );
+                              }}
+                              className="h-9 min-w-[210px] text-xs"
+                            >
+                              <option value="BAIK">Baik</option>
+                              <option value="RUSAK_RINGAN">Mulai Usang / Rusak Ringan</option>
+                              <option value="HILANG_DIGANTI">
+                                Hilang — Sudah Diganti Buku Sama
+                              </option>
+                              <option value="HILANG_BELUM_DIGANTI">
+                                Hilang — Belum Diganti (Blokir Siswa)
+                              </option>
+                            </Select>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReturnQueue((prev) =>
+                                  prev.filter((q) => q.loanItemId !== item.loanItemId)
+                                )
+                              }
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                              aria-label={`Hapus ${item.copyCode}`}
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
 
-                {!returnInfo.isOverdue ? (
-                  <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-center gap-2.5 text-sm text-emerald-900">
-                      <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
-                      <span>
-                        <strong>Tepat Waktu</strong> — Tidak ada denda keterlambatan.
-                      </span>
-                    </div>
-                    <Button
-                      disabled={isPending}
-                      onClick={() => handleConfirmReturn(false)}
-                      className="bg-emerald-600 hover:bg-emerald-700"
-                    >
-                      Konfirmasi Pengembalian
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="space-y-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-900">
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex items-start gap-2.5">
-                        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
-                        <div className="text-sm">
-                          <p className="font-bold">
-                            Terlambat {returnInfo.overdueDays} Hari Kalender
-                          </p>
-                          <p className="text-xs text-rose-700">
-                            Tarif {formatCurrency(returnInfo.finePerDay)}/hari (maks.{' '}
-                            {formatCurrency(returnInfo.maxFineAmount)})
-                          </p>
+                {/* Footer Ringkasan & Konfirmasi */}
+                <div className="space-y-3 border-t border-slate-200 bg-slate-50 p-5">
+                  {totalReturnFine > 0 ? (
+                    <div className="space-y-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-950">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-semibold">
+                          <AlertTriangle className="h-4 w-4 text-rose-600" />
+                          <span>Total Denda Keterlambatan</span>
                         </div>
+                        <span className="font-mono text-lg font-bold text-rose-700">
+                          {formatCurrency(totalReturnFine)}
+                        </span>
                       </div>
-                      <p className="font-mono text-xl font-bold text-rose-700">
-                        {formatCurrency(returnInfo.fineAmount)}
-                      </p>
+
+                      <label className="flex items-center gap-2.5 rounded-lg border border-rose-200 bg-white p-3 text-sm font-medium text-slate-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={finePaidConfirmed}
+                          onChange={(e) => setFinePaidConfirmed(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-700"
+                        />
+                        <span>Total denda tunai telah diterima dari siswa</span>
+                      </label>
                     </div>
+                  ) : (
+                    <div className="flex items-center gap-2 text-sm text-emerald-800">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      <span>Tidak ada denda keterlambatan pada daftar pengembalian ini.</span>
+                    </div>
+                  )}
 
-                    <label className="flex items-center gap-2.5 rounded-lg border border-rose-200 bg-white p-3 text-sm font-medium text-slate-900 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={finePaidConfirmed}
-                        onChange={(e) => setFinePaidConfirmed(e.target.checked)}
-                        className="h-4 w-4 rounded border-slate-300 text-blue-700"
-                      />
-                      <span>Denda tunai telah diterima dari siswa</span>
-                    </label>
-
-                    <div className="flex flex-wrap items-center justify-end gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      variant="outline"
+                      disabled={isPending}
+                      onClick={() => {
+                        setReturnQueue([]);
+                        setFinePaidConfirmed(false);
+                      }}
+                    >
+                      [Esc] Kosongkan
+                    </Button>
+                    {totalReturnFine > 0 && (
                       <Button
                         variant="outline"
-                        size="sm"
                         disabled={isPending}
-                        onClick={() => handleConfirmReturn(false)}
+                        onClick={() => handleConfirmBatchReturn(false)}
                         className="border-rose-300 text-rose-700 hover:bg-rose-100"
                       >
                         Catat Tunggakan (Bayar Nanti)
                       </Button>
-                      <Button
-                        variant="destructive"
-                        disabled={!finePaidConfirmed || isPending}
-                        onClick={() => handleConfirmReturn(true)}
-                      >
-                        Konfirmasi Pengembalian &amp; Lunas
-                      </Button>
-                    </div>
+                    )}
+                    <Button
+                      variant={totalReturnFine > 0 ? 'destructive' : 'default'}
+                      disabled={
+                        isPending || (totalReturnFine > 0 && !finePaidConfirmed)
+                      }
+                      onClick={() => handleConfirmBatchReturn(totalReturnFine > 0)}
+                    >
+                      {isPending ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-4 w-4" />
+                      )}
+                      [F2] Konfirmasi Pengembalian ({returnQueue.length} Buku)
+                    </Button>
                   </div>
-                )}
-              </CardContent>
-            </Card>
-          )}
+                </div>
+              </>
+            )}
+          </Card>
         </div>
       )}
 
@@ -977,8 +1225,8 @@ export function PosCirculation({
                 Daftar Booking Aktif ({activeReservations.length})
               </CardTitle>
               <CardDescription>
-                Reservasi yang melewati batas 24 jam otomatis kedaluwarsa (lazy check). Klik
-                &ldquo;Proses Jadi Pinjaman&rdquo; saat siswa datang ke meja petugas.
+                Reservasi yang melewati batas 24 jam otomatis kedaluwarsa. Klik &ldquo;Proses Jadi
+                Pinjaman&rdquo; saat siswa datang ke meja petugas.
               </CardDescription>
             </CardHeader>
             <div className="overflow-x-auto">
@@ -1021,10 +1269,7 @@ export function PosCirculation({
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex justify-end gap-1.5">
-                            <Button
-                              size="sm"
-                              onClick={() => handleProcessReservation(r)}
-                            >
+                            <Button size="sm" onClick={() => handleProcessReservation(r)}>
                               Proses Jadi Pinjaman
                             </Button>
                             <Button
@@ -1046,13 +1291,11 @@ export function PosCirculation({
             </div>
           </Card>
 
-          {/* Pantauan Perpanjangan Otomatis */}
           <Card className="overflow-hidden">
             <CardHeader>
-              <CardTitle>Pantauan Perpanjangan Mandiri Otomatis (+3 Hari)</CardTitle>
+              <CardTitle>Pantauan Perpanjangan Mandiri Otomatis</CardTitle>
               <CardDescription>
-                Perpanjangan siswa disetujui otomatis oleh sistem bila memenuhi syarat. Tabel ini
-                bersifat pemantauan petugas.
+                Riwayat terbaru pinjaman reguler yang diperpanjang otomatis oleh siswa.
               </CardDescription>
             </CardHeader>
             <div className="overflow-x-auto">
@@ -1102,7 +1345,7 @@ export function PosCirculation({
       <Dialog
         open={searchOpen}
         onOpenChange={setSearchOpen}
-        title="Cari Siswa Berdasarkan Nama / NIM"
+        title="Cari Siswa Berdasarkan Nama / ID"
         maxWidthClass="max-w-md"
       >
         <div className="space-y-3">
@@ -1110,12 +1353,12 @@ export function PosCirculation({
             autoFocus
             value={searchTerm}
             onChange={(e) => handleSearchStudents(e.target.value)}
-            placeholder="Ketik nama siswa atau NIM..."
+            placeholder="Ketik nama atau ID siswa..."
           />
           <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
             {searchResults.length === 0 ? (
               <p className="p-4 text-center text-xs text-slate-500">
-                {searchTerm.trim() ? 'Siswa tidak ditemukan.' : 'Mulai ketik nama atau NIM siswa.'}
+                {searchTerm.trim() ? 'Siswa tidak ditemukan.' : 'Mulai ketik nama atau ID siswa.'}
               </p>
             ) : (
               searchResults.map((s) => (
@@ -1158,7 +1401,7 @@ export function PosCirculation({
         {swapCandidate && (
           <div className="space-y-4">
             <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950">
-              <p className="font-semibold text-sm">{swapCandidate.bookTitle}</p>
+              <p className="text-sm font-semibold">{swapCandidate.bookTitle}</p>
               <p>
                 Unit <span className="font-mono font-bold">{swapCandidate.targetCopyCode}</span>{' '}
                 saat ini dikunci untuk booking oleh{' '}
@@ -1189,4 +1432,3 @@ export function PosCirculation({
     </div>
   );
 }
-

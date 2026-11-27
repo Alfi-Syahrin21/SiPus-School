@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  AlertTriangle,
   ArrowLeftRight,
   BookCopy,
   BookMarked,
@@ -12,6 +11,7 @@ import {
   ChevronRight,
   ClipboardList,
   Clock,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -26,6 +26,9 @@ import { Role } from '@prisma/client';
 import { logoutAction } from '@/actions/auth';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
+import { ChangePasswordDialog } from '@/components/change-password-dialog';
 
 interface DashboardShellProps {
   user: {
@@ -115,6 +118,8 @@ export function DashboardShell({ user, children }: DashboardShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [adminMenuOpen, setAdminMenuOpen] = useState(true);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [changePwOpen, setChangePwOpen] = useState(false);
 
   const isAdmin = user.role === 'ADMIN';
   const breadcrumbs = getBreadcrumb(pathname);
@@ -228,9 +233,23 @@ export function DashboardShell({ user, children }: DashboardShellProps) {
           </div>
         )}
 
-        <form action={logoutAction}>
+        <div className="space-y-1.5">
           <button
-            type="submit"
+            type="button"
+            onClick={() => setChangePwOpen(true)}
+            title={isCollapsed ? 'Ubah Password' : undefined}
+            className={cn(
+              'flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer',
+              isCollapsed && 'px-2'
+            )}
+          >
+            <KeyRound className="h-4 w-4 shrink-0 text-slate-500" />
+            {!isCollapsed && <span>Ubah Password</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setLogoutConfirmOpen(true)}
             title={isCollapsed ? 'Keluar' : undefined}
             className={cn(
               'flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 cursor-pointer',
@@ -240,24 +259,13 @@ export function DashboardShell({ user, children }: DashboardShellProps) {
             <LogOut className="h-4 w-4 shrink-0" />
             {!isCollapsed && <span>Keluar</span>}
           </button>
-        </form>
+        </div>
       </div>
     </div>
   );
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50">
-      {/* Top Alert Banner Khusus ADMIN (Superuser Mode) */}
-      {isAdmin && (
-        <div className="flex items-center justify-center gap-2 border-b border-amber-300 bg-amber-100 px-4 py-1.5 text-center text-xs font-medium text-amber-900">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
-          <span>
-            Mode Superuser Cadangan Aktif — Setiap transaksi operasional akan dicatat atas nama Admin
-            di Audit Log.
-          </span>
-        </div>
-      )}
-
       <div className="flex flex-1">
         {/* Desktop Sidebar (260px <-> 72px) */}
         <aside
@@ -334,6 +342,28 @@ export function DashboardShell({ user, children }: DashboardShellProps) {
           <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
         </div>
       </div>
+
+      {/* Modal Konfirmasi Keluar */}
+      <Dialog
+        open={logoutConfirmOpen}
+        onOpenChange={setLogoutConfirmOpen}
+        title="Konfirmasi Keluar"
+        description="Apakah Anda yakin ingin keluar dari sesi saat ini?"
+        maxWidthClass="max-w-sm"
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={() => setLogoutConfirmOpen(false)}>
+            Batal
+          </Button>
+          <form action={logoutAction}>
+            <Button type="submit" variant="destructive">
+              <LogOut className="h-4 w-4" />
+              Ya, Keluar
+            </Button>
+          </form>
+        </div>
+      </Dialog>
+      <ChangePasswordDialog open={changePwOpen} onOpenChange={setChangePwOpen} />
     </div>
   );
 }

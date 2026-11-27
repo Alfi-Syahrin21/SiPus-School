@@ -5,6 +5,8 @@ import Link from 'next/link';
 import {
   BookCopy,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
   MapPin,
   Pencil,
   Plus,
@@ -21,6 +23,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, Textarea } from '@/components/ui/select';
+import { cn } from '@/lib/utils';
 
 export interface CatalogBookRow {
   id: string;
@@ -62,6 +65,8 @@ export function BooksCatalogManager({
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [shelfFilter, setShelfFilter] = useState('ALL');
+  const [pageSize, setPageSize] = useState<number>(20);
+  const [currentPage, setCurrentPage] = useState<number>(1);
 
   // Modal state
   const [formOpen, setFormOpen] = useState(false);
@@ -101,6 +106,30 @@ export function BooksCatalogManager({
       );
     });
   }, [initialBooks, searchQuery, categoryFilter, shelfFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredBooks.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  const paginatedBooks = useMemo(() => {
+    const startIndex = (safePage - 1) * pageSize;
+    return filteredBooks.slice(startIndex, startIndex + pageSize);
+  }, [filteredBooks, safePage, pageSize]);
+
+  const pageNumbers = useMemo(() => {
+    const pages: (number | '...')[] = [];
+    if (totalPages <= 7) {
+      for (let i = 1; i <= totalPages; i++) pages.push(i);
+      return pages;
+    }
+    pages.push(1);
+    if (safePage > 3) pages.push('...');
+    const start = Math.max(2, safePage - 1);
+    const end = Math.min(totalPages - 1, safePage + 1);
+    for (let i = start; i <= end; i++) pages.push(i);
+    if (safePage < totalPages - 2) pages.push('...');
+    pages.push(totalPages);
+    return pages;
+  }, [totalPages, safePage]);
 
   const openCreateModal = () => {
     setEditingBook(null);
@@ -199,13 +228,22 @@ export function BooksCatalogManager({
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setCurrentPage(1);
+              }}
               placeholder="Cari judul buku, penulis, atau ISBN..."
               className="pl-9"
             />
           </div>
 
-          <Select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+          <Select
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setCurrentPage(1);
+            }}
+          >
             <option value="ALL">Semua Kategori</option>
             {categoryOptions.map((cat) => (
               <option key={cat} value={cat}>
@@ -214,7 +252,13 @@ export function BooksCatalogManager({
             ))}
           </Select>
 
-          <Select value={shelfFilter} onChange={(e) => setShelfFilter(e.target.value)}>
+          <Select
+            value={shelfFilter}
+            onChange={(e) => {
+              setShelfFilter(e.target.value);
+              setCurrentPage(1);
+            }}
+          >
             <option value="ALL">Semua Lokasi Rak</option>
             {shelfOptions.map((shelf) => (
               <option key={shelf} value={shelf}>
@@ -248,10 +292,10 @@ export function BooksCatalogManager({
                   </td>
                 </tr>
               ) : (
-                filteredBooks.map((book) => (
+                paginatedBooks.map((book) => (
                   <tr key={book.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3">
-                      <div className="h-[54px] w-[40px] overflow-hidden rounded border border-slate-200 bg-slate-200">
+                      <div className="h-[88px] w-[64px] overflow-hidden rounded-lg border border-slate-200 bg-slate-200 shadow-xs">
                         <BookCover coverUrl={book.coverUrl} title={book.title} />
                       </div>
                     </td>
@@ -319,6 +363,91 @@ export function BooksCatalogManager({
               )}
             </tbody>
           </table>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/70 px-4 py-3 text-sm text-slate-600">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>
+              Menampilkan{' '}
+              <span className="font-medium text-slate-900">
+                {filteredBooks.length === 0 ? 0 : (safePage - 1) * pageSize + 1}
+              </span>
+              –
+              <span className="font-medium text-slate-900">
+                {Math.min(safePage * pageSize, filteredBooks.length)}
+              </span>{' '}
+              dari <span className="font-medium text-slate-900">{filteredBooks.length}</span> buku
+            </span>
+            <label className="flex items-center gap-2">
+              <span className="text-xs text-slate-500">Baris:</span>
+              <Select
+                value={String(pageSize)}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setCurrentPage(1);
+                }}
+                aria-label="Jumlah baris per halaman"
+                className="h-8 w-20 py-1 text-xs"
+              >
+                {[10, 20, 50, 100].map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </div>
+
+          {totalPages > 1 && (
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={safePage <= 1}
+                aria-label="Halaman sebelumnya"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                <span className="hidden sm:inline">Sebelumnya</span>
+              </Button>
+
+              <div className="flex items-center gap-1">
+                {pageNumbers.map((page, idx) =>
+                  page === '...' ? (
+                    <span key={`ellipsis-${idx}`} className="px-2 text-xs text-slate-400">
+                      ...
+                    </span>
+                  ) : (
+                    <button
+                      key={page}
+                      type="button"
+                      onClick={() => setCurrentPage(page)}
+                      className={cn(
+                        'flex h-8 min-w-8 items-center justify-center rounded-md px-2 text-xs font-medium transition-colors',
+                        page === safePage
+                          ? 'bg-slate-900 text-white shadow-sm'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      )}
+                    >
+                      {page}
+                    </button>
+                  )
+                )}
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safePage >= totalPages}
+                aria-label="Halaman berikutnya"
+              >
+                <span className="hidden sm:inline">Berikutnya</span>
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+          )}
         </div>
       </Card>
 

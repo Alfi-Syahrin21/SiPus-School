@@ -40,6 +40,12 @@ export async function createReservationAction(
         throw new Error('Buku tidak ditemukan.');
       }
 
+      if (book.isTextbook) {
+        throw new Error(
+          'Buku Paket Belajar tidak perlu di-booking. Silakan langsung meminjam di meja petugas perpustakaan.'
+        );
+      }
+
       // Cek batas maksimal booking aktif bersamaan per siswa
       const activeBookingCount = await tx.reservation.count({
         where: {
@@ -79,26 +85,24 @@ export async function createReservationAction(
         throw new Error('Anda sedang meminjam eksemplar dari buku ini.');
       }
 
-      // Aturan blokir denda/keterlambatan (kecuali Buku Paket Belajar)
-      if (!book.isTextbook) {
-        const blockingPenalty = await tx.loanItem.findFirst({
-          where: {
-            loan: { studentId: actor.id },
-            OR: [
-              { returnedAt: null, dueDate: { lt: now } },
-              { returnedAt: { not: null }, fineAmount: { gt: 0 }, isFinePaid: false },
-            ],
-          },
-          select: { id: true },
-        });
-        if (blockingPenalty) {
-          throw new Error(
-            'Booking ditolak: Anda masih memiliki denda tertunggak atau pinjaman terlambat. (Pengecualian hanya berlaku untuk Buku Paket Belajar).'
-          );
-        }
+      // Aturan blokir denda / keterlambatan / tanggungan buku hilang
+      const blockingPenalty = await tx.loanItem.findFirst({
+        where: {
+          loan: { studentId: actor.id },
+          OR: [
+            { returnedAt: null, dueDate: { lt: now } },
+            { returnedAt: { not: null }, fineAmount: { gt: 0 }, isFinePaid: false },
+            { isLostUnresolved: true },
+          ],
+        },
+        select: { id: true },
+      });
+      if (blockingPenalty) {
+        throw new Error(
+          'Booking ditolak: Anda masih memiliki denda tertunggak, pinjaman terlambat, atau tanggungan buku hilang.'
+        );
       }
 
-      // Cari 1 unit AVAILABLE yang tidak HILANG (utamakan kondisi BAIK)
       const availableCopies = await tx.bookCopy.findMany({
         where: {
           bookId,
@@ -246,6 +250,12 @@ export async function extendOwnLoanAction(
         throw new Error('Buku ini sudah dikembalikan.');
       }
 
+      if (item.copy.book.isTextbook || !item.dueDate) {
+        throw new Error(
+          'Buku Paket Belajar tidak memiliki batas jatuh tempo sehingga tidak perlu diperpanjang.'
+        );
+      }
+
       if (item.extendedCount >= 1) {
         throw new Error('Pinjaman ini sudah pernah diperpanjang 1 kali (batas maksimal).');
       }
@@ -317,4 +327,3 @@ export async function extendOwnLoanAction(
     };
   }
 }
-

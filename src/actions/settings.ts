@@ -9,6 +9,17 @@ import { createAuditLog } from '@/lib/audit';
 import { getLibraryConfig } from '@/lib/system-config';
 import type { ActionResult } from './users';
 
+function normalizeCommaList(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
 export async function updateSystemConfigsAction(formData: FormData): Promise<ActionResult> {
   const actor = await requireRole([Role.ADMIN]);
 
@@ -18,6 +29,8 @@ export async function updateSystemConfigsAction(formData: FormData): Promise<Act
   const maxActiveBookings = Number.parseInt(String(formData.get('maxActiveBookings') ?? ''), 10);
   const finePerDay = Number.parseInt(String(formData.get('finePerDay') ?? ''), 10);
   const maxFineAmount = Number.parseInt(String(formData.get('maxFineAmount') ?? ''), 10);
+  const studentMajors = normalizeCommaList(String(formData.get('studentMajors') ?? ''));
+  const studentClassGroups = normalizeCommaList(String(formData.get('studentClassGroups') ?? ''));
 
   if (Number.isNaN(loanDurationDays) || loanDurationDays < 1 || loanDurationDays > 90) {
     return { ok: false, error: 'Durasi pinjam default harus antara 1 sampai 90 hari.' };
@@ -37,6 +50,12 @@ export async function updateSystemConfigsAction(formData: FormData): Promise<Act
   if (Number.isNaN(maxFineAmount) || maxFineAmount < 0 || maxFineAmount > 10000000) {
     return { ok: false, error: 'Batas maksimal denda tidak valid.' };
   }
+  if (studentMajors.length === 0) {
+    return { ok: false, error: 'Daftar jurusan tidak boleh kosong (contoh: MIPA, IPS).' };
+  }
+  if (studentClassGroups.length === 0) {
+    return { ok: false, error: 'Daftar lokal kelas tidak boleh kosong (contoh: 1, 2, 3).' };
+  }
 
   const previous = await getLibraryConfig();
 
@@ -44,7 +63,7 @@ export async function updateSystemConfigsAction(formData: FormData): Promise<Act
     {
       key: 'loan_duration_days',
       value: String(loanDurationDays),
-      description: 'Durasi standar peminjaman buku (dalam hari)',
+      description: 'Durasi standar peminjaman buku reguler (dalam hari)',
     },
     {
       key: 'extension_days',
@@ -70,6 +89,16 @@ export async function updateSystemConfigsAction(formData: FormData): Promise<Act
       key: 'max_fine_amount',
       value: String(maxFineAmount),
       description: 'Batas maksimal denda per item peminjaman (Rupiah)',
+    },
+    {
+      key: 'student_majors',
+      value: studentMajors.join(','),
+      description: 'Daftar pilihan jurusan siswa (pisahkan dengan koma)',
+    },
+    {
+      key: 'student_class_groups',
+      value: studentClassGroups.join(','),
+      description: 'Daftar pilihan lokal kelas siswa (pisahkan dengan koma)',
     },
   ];
 
@@ -97,11 +126,15 @@ export async function updateSystemConfigsAction(formData: FormData): Promise<Act
         maxActiveBookings,
         finePerDay,
         maxFineAmount,
+        studentMajors,
+        studentClassGroups,
       },
     },
   });
 
   revalidatePath('/admin/settings');
+  revalidatePath('/admin/users');
+  revalidatePath('/petugas/anggota');
   revalidatePath('/petugas/sirkulasi');
   revalidatePath('/petugas/dashboard');
   revalidatePath('/siswa/katalog');
@@ -153,4 +186,3 @@ export async function changeAdminPasswordAction(formData: FormData): Promise<Act
 
   return { ok: true, message: 'Password Admin berhasil diperbarui.' };
 }
-

@@ -3,7 +3,7 @@
 import { useTransition } from 'react';
 import Link from 'next/link';
 import { CopyCondition, CopyStatus } from '@prisma/client';
-import { AlertTriangle, ArrowLeft, BookmarkPlus, MapPin } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, BookmarkPlus, Info, MapPin } from 'lucide-react';
 import { toast } from 'sonner';
 import { createReservationAction } from '@/actions/portal';
 import { BookCover } from '@/components/book-cover';
@@ -67,13 +67,13 @@ export function StudentBookDetail({
   const availableCount = copies.filter(
     (c) => c.status === 'AVAILABLE' && c.condition !== 'HILANG'
   ).length;
-  const blockedByPenalty = hasBlockingPenalty && !book.isTextbook;
   const isBookingQuotaFull = activeBookingCount >= maxActiveBookings;
   const canBook =
+    !book.isTextbook &&
     availableCount > 0 &&
     !isAlreadyBooked &&
     !isCurrentlyBorrowed &&
-    !blockedByPenalty &&
+    !hasBlockingPenalty &&
     !isBookingQuotaFull;
 
   const handleBooking = () => {
@@ -88,17 +88,19 @@ export function StudentBookDetail({
   };
 
   let disabledHint: string | null = null;
-  if (isAlreadyBooked) {
-    disabledHint = 'Anda sudah memiliki booking aktif untuk buku ini. Cek di menu Booking Saya.';
-  } else if (isCurrentlyBorrowed) {
-    disabledHint = 'Anda sedang meminjam eksemplar dari buku ini.';
-  } else if (blockedByPenalty) {
-    disabledHint =
-      'Booking diblokir karena Anda memiliki denda belum lunas atau pinjaman terlambat (kecuali Buku Paket Belajar).';
-  } else if (isBookingQuotaFull) {
-    disabledHint = `Batas maksimal ${maxActiveBookings} booking aktif bersamaan telah tercapai (${activeBookingCount}/${maxActiveBookings}).`;
-  } else if (availableCount === 0) {
-    disabledHint = 'Saat ini belum ada unit yang tersedia untuk di-booking.';
+  if (!book.isTextbook) {
+    if (isAlreadyBooked) {
+      disabledHint = 'Anda sudah memiliki booking aktif untuk buku ini. Cek di menu Booking Saya.';
+    } else if (isCurrentlyBorrowed) {
+      disabledHint = 'Anda sedang meminjam eksemplar dari buku ini.';
+    } else if (hasBlockingPenalty) {
+      disabledHint =
+        'Booking diblokir karena Anda memiliki denda belum lunas, pinjaman terlambat, atau tanggungan buku hilang.';
+    } else if (isBookingQuotaFull) {
+      disabledHint = `Batas maksimal ${maxActiveBookings} booking aktif bersamaan telah tercapai (${activeBookingCount}/${maxActiveBookings}).`;
+    } else if (availableCount === 0) {
+      disabledHint = 'Saat ini belum ada unit yang tersedia untuk di-booking.';
+    }
   }
 
   return (
@@ -114,7 +116,6 @@ export function StudentBookDetail({
       {/* 2 Kolom Detail Buku */}
       <Card>
         <CardContent className="grid gap-6 p-6 md:grid-cols-12">
-          {/* Kiri: Sampul + Lokasi Utama */}
           <div className="space-y-3 md:col-span-4 lg:col-span-3">
             <div className="mx-auto aspect-[3/4] w-48 overflow-hidden rounded-xl border border-slate-200 bg-slate-200 md:w-full">
               <BookCover coverUrl={book.coverUrl} title={book.title} />
@@ -127,7 +128,6 @@ export function StudentBookDetail({
             </div>
           </div>
 
-          {/* Kanan: Info Lengkap & Tombol Booking */}
           <div className="flex flex-col justify-between space-y-5 md:col-span-8 lg:col-span-9">
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -169,24 +169,36 @@ export function StudentBookDetail({
             </div>
 
             <div className="space-y-2 border-t border-slate-100 pt-4">
-              {disabledHint && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  <span>{disabledHint}</span>
+              {book.isTextbook ? (
+                <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-700" />
+                  <span>
+                    <strong>Buku Paket Belajar</strong> tidak perlu di-booking dan tidak memiliki
+                    batas jatuh tempo/denda. Silakan langsung ambil di meja petugas perpustakaan.
+                  </span>
                 </div>
-              )}
+              ) : (
+                <>
+                  {disabledHint && (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      <span>{disabledHint}</span>
+                    </div>
+                  )}
 
-              <Button
-                size="lg"
-                disabled={!canBook || isPending}
-                onClick={handleBooking}
-                className="w-full sm:w-auto"
-              >
-                <BookmarkPlus className="h-4 w-4" />
-                {isPending
-                  ? 'Memproses Booking...'
-                  : `Booking Buku Ini (Kunci ${bookingExpiryHours} Jam)`}
-              </Button>
+                  <Button
+                    size="lg"
+                    disabled={!canBook || isPending}
+                    onClick={handleBooking}
+                    className="w-full sm:w-auto"
+                  >
+                    <BookmarkPlus className="h-4 w-4" />
+                    {isPending
+                      ? 'Memproses Booking...'
+                      : `Booking Buku Ini (Kunci ${bookingExpiryHours} Jam)`}
+                  </Button>
+                </>
+              )}
             </div>
           </div>
         </CardContent>
@@ -246,4 +258,3 @@ export function StudentBookDetail({
     </div>
   );
 }
-

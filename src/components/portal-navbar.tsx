@@ -1,17 +1,24 @@
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   BookMarked,
   BookOpen,
   CalendarClock,
+  ChevronDown,
+  KeyRound,
   Library,
   LogOut,
   QrCode,
+  User,
 } from 'lucide-react';
 import { logoutAction } from '@/actions/auth';
 import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
+import { ChangePasswordDialog } from '@/components/change-password-dialog';
 
 interface PortalNavbarProps {
   user: {
@@ -29,6 +36,21 @@ export function PortalNavbar({
   activeBookingCount,
 }: PortalNavbarProps) {
   const pathname = usePathname();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [changePwOpen, setChangePwOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [menuOpen]);
 
   const desktopLinks = [
     { label: 'Katalog Buku', href: '/siswa/katalog', icon: Library, badge: 0 },
@@ -89,38 +111,82 @@ export function PortalNavbar({
             })}
           </nav>
 
-          <div className="flex items-center gap-2.5">
-            <Link
-              href="/siswa/kartu-digital"
-              className={cn(
-                'hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors',
-                pathname === '/siswa/kartu-digital'
-                  ? 'border-blue-700 bg-blue-700 text-white'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-              )}
+          {/* Dropdown Akun Ringkas & Rapi */}
+          <div className="relative" ref={dropdownRef}>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-left transition-colors hover:bg-slate-50 cursor-pointer"
+              aria-expanded={menuOpen}
+              aria-label="Menu akun siswa"
             >
-              <QrCode className="h-3.5 w-3.5" />
-              Kartu Digital
-            </Link>
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-700 text-white">
+                <User className="h-3.5 w-3.5" />
+              </div>
+              <div className="hidden min-w-0 sm:block">
+                <p className="max-w-[140px] truncate text-xs font-semibold leading-tight text-slate-900">
+                  {user.fullName}
+                </p>
+                <p className="text-[11px] leading-tight text-slate-500">
+                  {user.className || user.username}
+                </p>
+              </div>
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            </button>
 
-            <div className="hidden text-right md:block">
-              <p className="text-sm font-semibold leading-tight text-slate-900">{user.fullName}</p>
-              <p className="text-xs text-slate-500">
-                <span className="font-mono">{user.username}</span>
-                {user.className ? ` • ${user.className}` : ''}
-              </p>
-            </div>
+            {menuOpen && (
+              <div className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-2 shadow-lg">
+                <div className="border-b border-slate-100 px-3 py-2.5">
+                  <p className="truncate text-sm font-bold text-slate-900">{user.fullName}</p>
+                  <p className="mt-0.5 font-mono text-xs text-slate-500">ID: {user.username}</p>
+                  {user.className && (
+                    <p className="mt-0.5 text-xs font-medium text-blue-700">{user.className}</p>
+                  )}
+                </div>
 
-            <form action={logoutAction}>
-              <button
-                type="submit"
-                className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
-                title="Keluar"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Keluar</span>
-              </button>
-            </form>
+                <div className="space-y-0.5 py-1">
+                  <Link
+                    href="/siswa/kartu-digital"
+                    onClick={() => setMenuOpen(false)}
+                    className={cn(
+                      'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+                      pathname === '/siswa/kartu-digital'
+                        ? 'bg-blue-50 text-blue-700'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    )}
+                  >
+                    <QrCode className="h-4 w-4 text-blue-700" />
+                    Kartu Anggota Digital
+                  </Link>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setChangePwOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 cursor-pointer"
+                  >
+                    <KeyRound className="h-4 w-4 text-slate-500" />
+                    Ubah Password
+                  </button>
+                </div>
+
+                <div className="border-t border-slate-100 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setLogoutConfirmOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-rose-600 transition-colors hover:bg-rose-50 cursor-pointer"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    Keluar
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </header>
@@ -155,6 +221,28 @@ export function PortalNavbar({
           );
         })}
       </nav>
+
+      {/* Modal Konfirmasi Keluar */}
+      <Dialog
+        open={logoutConfirmOpen}
+        onOpenChange={setLogoutConfirmOpen}
+        title="Konfirmasi Keluar"
+        description="Apakah Anda yakin ingin keluar dari Portal Siswa?"
+        maxWidthClass="max-w-sm"
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={() => setLogoutConfirmOpen(false)}>
+            Batal
+          </Button>
+          <form action={logoutAction}>
+            <Button type="submit" variant="destructive">
+              <LogOut className="h-4 w-4" />
+              Ya, Keluar
+            </Button>
+          </form>
+        </div>
+      </Dialog>
+      <ChangePasswordDialog open={changePwOpen} onOpenChange={setChangePwOpen} />
     </>
   );
 }

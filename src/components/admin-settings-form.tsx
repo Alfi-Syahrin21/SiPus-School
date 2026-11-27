@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
-import { KeyRound, Save, ShieldAlert } from 'lucide-react';
+import { GraduationCap, KeyRound, Save, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   changeAdminPasswordAction,
@@ -36,6 +36,12 @@ export function AdminSettingsForm({
   const [finePerDay, setFinePerDay] = useState(String(initialConfig.finePerDay));
   const [maxFineAmount, setMaxFineAmount] = useState(String(initialConfig.maxFineAmount));
 
+  // Pengaturan Jurusan & Lokal Kelas
+  const [studentMajors, setStudentMajors] = useState(initialConfig.studentMajors.join(', '));
+  const [studentClassGroups, setStudentClassGroups] = useState(
+    initialConfig.studentClassGroups.join(', ')
+  );
+
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   // Ubah Password Admin
@@ -51,6 +57,8 @@ export function AdminSettingsForm({
     fd.set('maxActiveBookings', maxActiveBookings);
     fd.set('finePerDay', finePerDay);
     fd.set('maxFineAmount', maxFineAmount);
+    fd.set('studentMajors', studentMajors);
+    fd.set('studentClassGroups', studentClassGroups);
 
     startTransition(async () => {
       const res = await updateSystemConfigsAction(fd);
@@ -90,7 +98,7 @@ export function AdminSettingsForm({
           Konfigurasi Kebijakan Sistem
         </h1>
         <p className="text-sm text-slate-500">
-          Atur durasi peminjaman, batas booking, dan tarif denda tanpa perlu mengubah kode program.
+          Atur durasi peminjaman, batas booking, tarif denda, serta daftar jurusan &amp; lokal kelas.
         </p>
       </div>
 
@@ -106,7 +114,7 @@ export function AdminSettingsForm({
           <CardHeader>
             <CardTitle>1. Kebijakan Peminjaman &amp; Reservasi</CardTitle>
             <CardDescription>
-              Berlaku untuk transaksi peminjaman, perpanjangan otomatis, dan booking mandiri siswa.
+              Berlaku untuk buku reguler (Buku Paket Belajar tidak memiliki batas waktu 7 hari).
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
@@ -176,7 +184,7 @@ export function AdminSettingsForm({
           <CardHeader>
             <CardTitle>2. Kebijakan Denda Keterlambatan</CardTitle>
             <CardDescription>
-              Dihitung otomatis saat buku dikembalikan melewati jatuh tempo.
+              Dihitung otomatis saat buku reguler dikembalikan melewati jatuh tempo.
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
@@ -214,6 +222,44 @@ export function AdminSettingsForm({
           </CardContent>
         </Card>
 
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <GraduationCap className="h-4 w-4 text-blue-700" />
+              3. Pengaturan Jurusan &amp; Lokal Kelas Siswa
+            </CardTitle>
+            <CardDescription>
+              Digunakan pada dropdown pembuatan/edit akun siswa. Tingkat (X, XI, XII) naik otomatis
+              setiap bulan Juli berdasarkan Tahun Masuk siswa.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label className="block text-sm font-medium text-slate-700">
+                Daftar Jurusan (pisahkan dengan koma)
+              </label>
+              <Input
+                required
+                value={studentMajors}
+                onChange={(e) => setStudentMajors(e.target.value)}
+                placeholder="MIPA, IPS"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-sm font-medium text-slate-700">
+                Daftar Lokal Kelas (pisahkan dengan koma)
+              </label>
+              <Input
+                required
+                value={studentClassGroups}
+                onChange={(e) => setStudentClassGroups(e.target.value)}
+                placeholder="1, 2, 3, 4, 5, 6, 7, 8"
+              />
+            </div>
+          </CardContent>
+        </Card>
+
         <div className="flex justify-end">
           <Button type="submit" disabled={isPending}>
             <Save className="h-4 w-4" />
@@ -230,8 +276,7 @@ export function AdminSettingsForm({
             Keamanan Akun Admin
           </CardTitle>
           <CardDescription>
-            Disarankan mengganti password default seeder (<span className="font-mono">admin123</span>)
-            demi keamanan sistem.
+            Disarankan mengganti password default demi keamanan sistem.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -284,7 +329,7 @@ export function AdminSettingsForm({
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title="Konfirmasi Perubahan Konfigurasi"
-        description="Perubahan akan langsung berlaku pada transaksi berikutnya."
+        description="Perubahan akan langsung berlaku pada transaksi dan form akun berikutnya."
         maxWidthClass="max-w-md"
       >
         <div className="space-y-4">
@@ -293,13 +338,9 @@ export function AdminSettingsForm({
             <span>
               Pastikan nilai durasi pinjam (<strong>{loanDurationDays} hari</strong>), perpanjangan (
               <strong>+{extensionDays} hari</strong>), maks. booking (
-              <strong>{maxActiveBookings}</strong>), dan denda (
+              <strong>{maxActiveBookings}</strong>), denda (
               <strong className="font-mono">Rp{Number(finePerDay).toLocaleString('id-ID')}</strong>
-              /hari, maks.{' '}
-              <strong className="font-mono">
-                Rp{Number(maxFineAmount).toLocaleString('id-ID')}
-              </strong>
-              ) sudah sesuai kebijakan perpustakaan sekolah.
+              /hari), serta daftar jurusan/lokal sudah sesuai kebijakan sekolah.
             </span>
           </div>
           <div className="flex justify-end gap-2">
@@ -315,4 +356,3 @@ export function AdminSettingsForm({
     </div>
   );
 }
-

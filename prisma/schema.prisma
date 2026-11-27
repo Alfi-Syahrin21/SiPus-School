@@ -50,11 +50,14 @@ enum ReservationStatus {
 
 model User {
   id           String   @id @default(uuid()) @db.Uuid
-  username     String   @unique @db.VarChar(50) // 'admin', NIP (Petugas), atau NIM (Siswa)
+  username     String   @unique @db.VarChar(50) // 'admin', ID Petugas, atau ID Siswa
   passwordHash String   @map("password_hash")
   fullName     String   @map("full_name") @db.VarChar(150)
   role         Role     @default(SISWA)
-  className    String?  @map("class_name") @db.VarChar(50) // Khusus Siswa (misal: "XII IPA 1")
+  entryYear    Int?     @map("entry_year") // Tahun masuk siswa (naik tingkat otomatis per 1 Juli)
+  major        String?  @db.VarChar(50) // Jurusan (misal: MIPA, IPS)
+  classGroup   String?  @map("class_group") @db.VarChar(20) // Lokal kelas (misal: 1..8)
+  className    String?  @map("class_name") @db.VarChar(50) // Fallback kompatibilitas
   isActive     Boolean  @default(true) @map("is_active")
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz()
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz()
@@ -79,7 +82,7 @@ model Book {
   description   String?  @db.Text
   shelfLocation String   @map("shelf_location") @db.VarChar(50)
   coverUrl      String?  @map("cover_url") @db.Text
-  isTextbook    Boolean  @default(false) @map("is_textbook") // Pengecualian aturan blokir denda untuk Buku Paket Belajar
+  isTextbook    Boolean  @default(false) @map("is_textbook") // Buku Paket Belajar: bebas jatuh tempo, denda, & booking
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz()
   updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz()
 
@@ -96,7 +99,7 @@ model Book {
 model BookCopy {
   id             String        @id @default(uuid()) @db.Uuid
   bookId         String        @map("book_id") @db.Uuid
-  copyCode       String        @unique @map("copy_code") @db.VarChar(50) // Format pendek mudah diketik, misal: BKA-0001
+  copyCode       String        @unique @map("copy_code") @db.VarChar(50)
   customLocation String?       @map("custom_location") @db.VarChar(50)
   condition      CopyCondition @default(BAIK)
   status         CopyStatus    @default(AVAILABLE)
@@ -115,7 +118,7 @@ model BookCopy {
 
 model LoanHeader {
   id        String   @id @default(uuid()) @db.Uuid
-  loanCode  String   @unique @map("loan_code") @db.VarChar(30) // Misal: TRX-20261125-001
+  loanCode  String   @unique @map("loan_code") @db.VarChar(30)
   studentId String   @map("student_id") @db.Uuid
   officerId String   @map("officer_id") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
@@ -132,16 +135,18 @@ model LoanHeader {
 }
 
 model LoanItem {
-  id              String          @id @default(uuid()) @db.Uuid
-  loanId          String          @map("loan_id") @db.Uuid
-  copyId          String          @map("copy_id") @db.Uuid
-  borrowedAt      DateTime        @default(now()) @map("borrowed_at") @db.Timestamptz()
-  dueDate         DateTime        @map("due_date") @db.Timestamptz()
-  extendedCount   Int             @default(0) @map("extended_count")
-  extensionStatus ExtensionStatus @default(NONE) @map("extension_status")
-  returnedAt      DateTime?       @map("returned_at") @db.Timestamptz()
-  fineAmount      Int             @default(0) @map("fine_amount")
-  isFinePaid      Boolean         @default(false) @map("is_fine_paid")
+  id               String          @id @default(uuid()) @db.Uuid
+  loanId           String          @map("loan_id") @db.Uuid
+  copyId           String          @map("copy_id") @db.Uuid
+  borrowedAt       DateTime        @default(now()) @map("borrowed_at") @db.Timestamptz()
+  dueDate          DateTime?       @map("due_date") @db.Timestamptz() // Null untuk Buku Paket Belajar
+  extendedCount    Int             @default(0) @map("extended_count")
+  extensionStatus  ExtensionStatus @default(NONE) @map("extension_status")
+  returnedAt       DateTime?       @map("returned_at") @db.Timestamptz()
+  returnCondition  String?         @map("return_condition") @db.VarChar(30) // BAIK | RUSAK_RINGAN | HILANG_DIGANTI | HILANG_BELUM_DIGANTI
+  isLostUnresolved Boolean         @default(false) @map("is_lost_unresolved") // True jika hilang dan belum diganti buku sama
+  fineAmount       Int             @default(0) @map("fine_amount")
+  isFinePaid       Boolean         @default(false) @map("is_fine_paid")
 
   // Relasi
   loan LoanHeader @relation(fields: [loanId], references: [id], onDelete: Cascade)
@@ -176,7 +181,7 @@ model Reservation {
 
 model SystemConfig {
   key         String   @id @db.VarChar(50)
-  value       String   @db.VarChar(100)
+  value       String   @db.VarChar(255)
   description String?  @db.Text
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz()
 

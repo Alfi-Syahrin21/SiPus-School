@@ -6,6 +6,7 @@ import { revalidatePath } from 'next/cache';
 import { requireRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { createAuditLog } from '@/lib/audit';
+import { computeStudentClassLabel } from '@/lib/class-level';
 
 export interface ActionResult<T = undefined> {
   ok: boolean;
@@ -18,15 +19,18 @@ function parseUserForm(formData: FormData) {
   const username = String(formData.get('username') ?? '').trim();
   const fullName = String(formData.get('fullName') ?? '').trim();
   const roleRaw = String(formData.get('role') ?? 'SISWA').trim();
-  const classNameRaw = String(formData.get('className') ?? '').trim();
-  const password = String(formData.get('password') ?? '');
+  const entryYearRaw = String(formData.get('entryYear') ?? '').trim();
+  const entryYear = entryYearRaw ? Number.parseInt(entryYearRaw, 10) : null;
+  const major = String(formData.get('major') ?? '').trim() || null;
+  const classGroup = String(formData.get('classGroup') ?? '').trim() || null;
 
   return {
     username,
     fullName,
     role: roleRaw as Role,
-    className: classNameRaw || null,
-    password,
+    entryYear: entryYear && !Number.isNaN(entryYear) ? entryYear : null,
+    major,
+    classGroup,
   };
 }
 
@@ -38,7 +42,7 @@ function revalidateUserPaths() {
 
 export async function createUserAction(formData: FormData): Promise<ActionResult> {
   const actor = await requireRole([Role.ADMIN, Role.PETUGAS]);
-  const { username, fullName, role, className, password } = parseUserForm(formData);
+  const { username, fullName, role, entryYear, major, classGroup } = parseUserForm(formData);
 
   // Petugas hanya boleh mendaftarkan akun SISWA
   const targetRole: Role = actor.role === Role.PETUGAS ? Role.SISWA : role;
@@ -47,19 +51,26 @@ export async function createUserAction(formData: FormData): Promise<ActionResult
   }
 
   if (!username || username.length < 3) {
-    return { ok: false, error: 'Username (NIP / NIM) minimal 3 karakter.' };
+    return { ok: false, error: 'Username minimal 3 karakter.' };
   }
   if (!fullName || fullName.length < 2) {
     return { ok: false, error: 'Nama lengkap wajib diisi.' };
   }
-  if (!password || password.length < 6) {
-    return { ok: false, error: 'Password awal minimal 6 karakter.' };
-  }
-  if (targetRole === Role.SISWA && !className) {
-    return { ok: false, error: 'Kelas wajib diisi untuk akun Siswa.' };
+  if (targetRole === Role.SISWA) {
+    if (!entryYear || entryYear < 2010 || entryYear > 2050) {
+      return { ok: false, error: 'Tahun masuk siswa wajib diisi dengan tahun yang valid.' };
+    }
+    if (!major || !classGroup) {
+      return { ok: false, error: 'Jurusan dan lokal kelas wajib dipilih untuk akun Siswa.' };
+    }
   }
 
-  const passwordHash = await bcrypt.hash(password, 10);
+  // Password default akun baru disamakan dengan username
+  const passwordHash = await bcrypt.hash(username, 10);
+  const computedClass =
+    targetRole === Role.SISWA
+      ? computeStudentClassLabel({ entryYear, major, classGroup })
+      : null;
 
   try {
     const created = await prisma.user.create({
@@ -67,7 +78,10 @@ export async function createUserAction(formData: FormData): Promise<ActionResult
         username,
         fullName,
         role: targetRole,
-        className: targetRole === Role.SISWA ? className : null,
+        entryYear: targetRole === Role.SISWA ? entryYear : null,
+        major: targetRole === Role.SISWA ? major : null,
+        classGroup: targetRole === Role.SISWA ? classGroup : null,
+        className: computedClass,
         passwordHash,
       },
     });
@@ -77,11 +91,19 @@ export async function createUserAction(formData: FormData): Promise<ActionResult
       action: 'CREATE_USER',
       entityType: 'USER',
       entityId: created.id,
-      details: { username: created.username, role: created.role, fullName: created.fullName },
+      details: {
+        username: created.username,
+        role: created.role,
+        fullName: created.fullName,
+        classLabel: computedClass,
+      },
     });
 
     revalidateUserPaths();
-    return { ok: true, message: `Akun ${created.fullName} (${created.username}) berhasil dibuat.` };
+    return {
+      ok: true,
+      message: `Akun ${created.fullName} (${created.username}) berhasil dibuat. Password awal sama dengan username.`,
+    };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       return { ok: false, error: `Username "${username}" sudah terdaftar.` };
@@ -93,7 +115,7 @@ export async function createUserAction(formData: FormData): Promise<ActionResult
 export async function updateUserAction(formData: FormData): Promise<ActionResult> {
   const actor = await requireRole([Role.ADMIN, Role.PETUGAS]);
   const userId = String(formData.get('id') ?? '').trim();
-  const { username, fullName, role, className } = parseUserForm(formData);
+  const { username, fullName, role, entryYear, major, classGroup } = parseUserForm(formData);
 
   if (!userId) {
     return { ok: false, error: 'ID pengguna tidak ditemukan.' };
@@ -109,20 +131,32 @@ export async function updateUserAction(formData: FormData): Promise<ActionResult
   }
 
   if (!username || username.length < 3) {
-    return { ok: false, error: 'Username (NIP / NIM) minimal 3 karakter.' };
+    return { ok: false, error: 'Username minimal 3 karakter.' };
   }
   if (!fullName || fullName.length < 2) {
     return { ok: false, error: 'Nama lengkap wajib diisi.' };
   }
 
   const nextRole: Role =
-    actor.role === Role.ADMIN && target.role !== Role.ADMIN && (role === Role.PETUGAS || role === Role.SISWA)
+    actor.role === Role.ADMIN &&
+    target.role !== Role.ADMIN &&
+    (role === Role.PETUGAS || role === Role.SISWA)
       ? role
       : target.role;
 
-  if (nextRole === Role.SISWA && !className) {
-    return { ok: false, error: 'Kelas wajib diisi untuk akun Siswa.' };
+  if (nextRole === Role.SISWA) {
+    if (!entryYear || entryYear < 2010 || entryYear > 2050) {
+      return { ok: false, error: 'Tahun masuk siswa wajib diisi dengan tahun yang valid.' };
+    }
+    if (!major || !classGroup) {
+      return { ok: false, error: 'Jurusan dan lokal kelas wajib dipilih untuk akun Siswa.' };
+    }
   }
+
+  const computedClass =
+    nextRole === Role.SISWA
+      ? computeStudentClassLabel({ entryYear, major, classGroup })
+      : null;
 
   try {
     const updated = await prisma.user.update({
@@ -131,7 +165,10 @@ export async function updateUserAction(formData: FormData): Promise<ActionResult
         username,
         fullName,
         role: nextRole,
-        className: nextRole === Role.SISWA ? className : null,
+        entryYear: nextRole === Role.SISWA ? entryYear : null,
+        major: nextRole === Role.SISWA ? major : null,
+        classGroup: nextRole === Role.SISWA ? classGroup : null,
+        className: computedClass,
       },
     });
 
@@ -141,8 +178,18 @@ export async function updateUserAction(formData: FormData): Promise<ActionResult
       entityType: 'USER',
       entityId: updated.id,
       details: {
-        before: { username: target.username, fullName: target.fullName, role: target.role, className: target.className },
-        after: { username: updated.username, fullName: updated.fullName, role: updated.role, className: updated.className },
+        before: {
+          username: target.username,
+          fullName: target.fullName,
+          role: target.role,
+          className: target.className,
+        },
+        after: {
+          username: updated.username,
+          fullName: updated.fullName,
+          role: updated.role,
+          className: computedClass,
+        },
       },
     });
 
@@ -228,4 +275,3 @@ export async function resetUserPasswordAction(
   revalidateUserPaths();
   return { ok: true, message: `Password untuk ${target.fullName} berhasil direset.` };
 }
-

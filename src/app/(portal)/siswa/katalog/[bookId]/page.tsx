@@ -32,6 +32,7 @@ export default async function SiswaBookDetailPage({
         OR: [
           { returnedAt: null, dueDate: { lt: now } },
           { returnedAt: { not: null }, fineAmount: { gt: 0 }, isFinePaid: false },
+          { isLostUnresolved: true },
         ],
       },
       select: { id: true },

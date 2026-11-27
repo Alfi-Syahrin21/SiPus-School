@@ -155,7 +155,7 @@ export function MemberCardPdfDocument({
             <Text style={[styles.label, { marginTop: 0 }]}>Nama Siswa</Text>
             <Text style={styles.valuePrimary}>{fullName}</Text>
 
-            <Text style={styles.label}>NIM / NIS</Text>
+            <Text style={styles.label}>ID Anggota</Text>
             <Text style={styles.valueMono}>{username}</Text>
 
             <Text style={styles.label}>Kelas</Text>

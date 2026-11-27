@@ -28,7 +28,7 @@ export default async function PetugasDashboardPage() {
       prisma.loanItem.findMany({
         where: {
           returnedAt: null,
-          dueDate: { lte: endOfToday },
+          dueDate: { not: null, lte: endOfToday },
         },
         orderBy: { dueDate: 'asc' },
         take: 15,
@@ -40,24 +40,24 @@ export default async function PetugasDashboardPage() {
       getLibraryConfig(),
     ]);
 
-  const overdueCount = dueAndOverdueItems.filter((i) => i.dueDate < now).length;
+  const overdueCount = dueAndOverdueItems.filter((i) => i.dueDate && i.dueDate < now).length;
 
   const quickActions = [
     {
       title: 'POS Sirkulasi Kilat',
-      desc: 'Proses peminjaman & pengembalian dengan barcode scanner (< 15 detik).',
+      desc: 'Proses peminjaman & pengembalian dengan barcode scanner.',
       href: '/petugas/sirkulasi',
       icon: ArrowLeftRight,
     },
     {
       title: 'Pelacakan Eksemplar',
-      desc: 'Lacak peminjam asli buku yang tertukar atau ditemukan (< 5 detik).',
+      desc: 'Lacak peminjam asli buku yang tertukar atau ditemukan.',
       href: '/petugas/tracing',
       icon: SearchCheck,
     },
     {
       title: 'Katalog & Barcode',
-      desc: 'Kelola master judul buku, generate kode BKA-0001, dan cetak label.',
+      desc: 'Kelola master judul buku, generate kode unit, dan cetak label.',
       href: '/petugas/katalog',
       icon: BookCopy,
     },
@@ -80,8 +80,7 @@ export default async function PetugasDashboardPage() {
             Pelacakan Kilat Eksemplar (Quick Exemplar Lookup)
           </CardTitle>
           <CardDescription>
-            Scan barcode atau ketik kode unit (misal <span className="font-mono">BKA-0001</span>)
-            untuk melacak peminjam asli (&lt; 5 detik).
+            Scan barcode atau ketik kode unit untuk melacak peminjam asli.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -89,7 +88,7 @@ export default async function PetugasDashboardPage() {
             <Input
               name="code"
               scanner
-              placeholder="Scan / masukkan kode eksemplar (contoh: BKA-0001)..."
+              placeholder="Scan / masukkan kode eksemplar..."
               className="flex-1"
             />
             <Button type="submit" variant="primary" className="shrink-0">

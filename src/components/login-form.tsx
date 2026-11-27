@@ -8,12 +8,14 @@ import { Input } from '@/components/ui/input';
 
 const initialState: LoginState = {};
 
-export function LoginForm() {
+export function LoginForm({ callbackUrl = '' }: { callbackUrl?: string }) {
   const [state, formAction, isPending] = useActionState(loginAction, initialState);
   const [showPassword, setShowPassword] = useState(false);
 
   return (
     <form action={formAction} className="space-y-4">
+      {callbackUrl && <input type="hidden" name="callbackUrl" value={callbackUrl} />}
+
       {state.error && (
         <div
           role="alert"
@@ -36,7 +38,7 @@ export function LoginForm() {
             autoComplete="username"
             autoFocus
             required
-            placeholder="Contoh: 231402028 (NIM) atau NIP"
+            placeholder="Masukkan username"
             className="pl-9 font-mono"
           />
         </div>

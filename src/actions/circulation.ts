@@ -1,14 +1,21 @@
 'use server';
 
-import { CopyStatus, ReservationStatus, Role } from '@prisma/client';
+import { CopyCondition, CopyStatus, ReservationStatus, Role } from '@prisma/client';
 import { revalidatePath } from 'next/cache';
 import { requireRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { createAuditLog } from '@/lib/audit';
+import { computeStudentClassLabel } from '@/lib/class-level';
 import { getLibraryConfig } from '@/lib/system-config';
 import { calculateDueDate, calculateFine } from '@/lib/fine-calculator';
 import { expireStaleReservations } from '@/lib/reservations';
 import type { ActionResult } from './users';
+
+export type ReturnConditionChoice =
+  | 'BAIK'
+  | 'RUSAK_RINGAN'
+  | 'HILANG_DIGANTI'
+  | 'HILANG_BELUM_DIGANTI';
 
 export interface StudentActiveLoanInfo {
   loanItemId: string;
@@ -16,7 +23,7 @@ export interface StudentActiveLoanInfo {
   bookTitle: string;
   isTextbook: boolean;
   borrowedAt: string;
-  dueDate: string;
+  dueDate: string | null;
   isOverdue: boolean;
   overdueDays: number;
   estimatedFine: number;
@@ -28,6 +35,13 @@ export interface StudentUnpaidFineInfo {
   bookTitle: string;
   returnedAt: string;
   fineAmount: number;
+}
+
+export interface StudentUnresolvedLostInfo {
+  loanItemId: string;
+  copyCode: string;
+  bookTitle: string;
+  returnedAt: string;
 }
 
 export interface StudentReservationInfo {
@@ -48,6 +62,7 @@ export interface LookedUpStudent {
   className: string | null;
   activeLoans: StudentActiveLoanInfo[];
   unpaidFines: StudentUnpaidFineInfo[];
+  unresolvedLostBooks: StudentUnresolvedLostInfo[];
   activeReservations: StudentReservationInfo[];
   hasBlockingPenalty: boolean;
   loanDurationDays: number;
@@ -63,7 +78,7 @@ export interface BorrowCartItem {
   effectiveLocation: string;
   isCustomLocation: boolean;
   isTextbook: boolean;
-  dueDateIso: string;
+  dueDateIso: string | null;
   fromReservationId: string | null;
 }
 
@@ -94,11 +109,13 @@ export interface ReturnLookupInfo {
   author: string;
   coverUrl: string | null;
   effectiveLocation: string;
+  isTextbook: boolean;
+  currentCondition: CopyCondition;
   studentName: string;
   studentUsername: string;
   studentClassName: string | null;
   borrowedAt: string;
-  dueDate: string;
+  dueDate: string | null;
   isOverdue: boolean;
   overdueDays: number;
   fineAmount: number;
@@ -130,7 +147,7 @@ export interface ExemplarTraceResult {
     studentUsername: string;
     studentClassName: string | null;
     borrowedAt: string;
-    dueDate: string;
+    dueDate: string | null;
     isOverdue: boolean;
     overdueDays: number;
     estimatedFine: number;
@@ -149,8 +166,9 @@ export interface ExemplarTraceResult {
     studentUsername: string;
     studentClassName: string | null;
     borrowedAt: string;
-    dueDate: string;
+    dueDate: string | null;
     returnedAt: string | null;
+    returnCondition: string | null;
     fineAmount: number;
     isFinePaid: boolean;
   }[];
@@ -197,22 +215,33 @@ export async function searchStudentsAction(query: string): Promise<
       id: true,
       username: true,
       fullName: true,
+      entryYear: true,
+      major: true,
+      classGroup: true,
       className: true,
     },
   });
 
-  return { ok: true, data: users };
+  return {
+    ok: true,
+    data: users.map((u) => ({
+      id: u.id,
+      username: u.username,
+      fullName: u.fullName,
+      className: computeStudentClassLabel(u),
+    })),
+  };
 }
 
 export async function lookupStudentAction(
-  nimInput: string
+  usernameInput: string
 ): Promise<ActionResult<LookedUpStudent>> {
   await requireRole([Role.PETUGAS, Role.ADMIN]);
   await expireStaleReservations();
 
-  const username = nimInput.trim();
+  const username = usernameInput.trim();
   if (!username) {
-    return { ok: false, error: 'Masukkan atau scan NIM siswa terlebih dahulu.' };
+    return { ok: false, error: 'Masukkan atau pindai ID/Username siswa terlebih dahulu.' };
   }
 
   const [student, config] = await Promise.all([
@@ -244,7 +273,7 @@ export async function lookupStudentAction(
   ]);
 
   if (!student || student.role !== Role.SISWA) {
-    return { ok: false, error: `Siswa dengan NIM "${username}" tidak ditemukan.` };
+    return { ok: false, error: `Siswa dengan ID "${username}" tidak ditemukan.` };
   }
 
   if (!student.isActive) {
@@ -254,6 +283,7 @@ export async function lookupStudentAction(
   const now = new Date();
   const activeLoans: StudentActiveLoanInfo[] = [];
   const unpaidFines: StudentUnpaidFineInfo[] = [];
+  const unresolvedLostBooks: StudentUnresolvedLostInfo[] = [];
 
   for (const header of student.studentLoans) {
     for (const item of header.items) {
@@ -265,19 +295,29 @@ export async function lookupStudentAction(
           bookTitle: item.copy.book.title,
           isTextbook: item.copy.book.isTextbook,
           borrowedAt: item.borrowedAt.toISOString(),
-          dueDate: item.dueDate.toISOString(),
+          dueDate: item.dueDate ? item.dueDate.toISOString() : null,
           isOverdue: fine.isOverdue,
           overdueDays: fine.overdueDays,
           estimatedFine: fine.fineAmount,
         });
-      } else if (item.fineAmount > 0 && !item.isFinePaid) {
-        unpaidFines.push({
-          loanItemId: item.id,
-          copyCode: item.copy.copyCode,
-          bookTitle: item.copy.book.title,
-          returnedAt: item.returnedAt.toISOString(),
-          fineAmount: item.fineAmount,
-        });
+      } else {
+        if (item.fineAmount > 0 && !item.isFinePaid) {
+          unpaidFines.push({
+            loanItemId: item.id,
+            copyCode: item.copy.copyCode,
+            bookTitle: item.copy.book.title,
+            returnedAt: item.returnedAt.toISOString(),
+            fineAmount: item.fineAmount,
+          });
+        }
+        if (item.isLostUnresolved) {
+          unresolvedLostBooks.push({
+            loanItemId: item.id,
+            copyCode: item.copy.copyCode,
+            bookTitle: item.copy.book.title,
+            returnedAt: item.returnedAt.toISOString(),
+          });
+        }
       }
     }
   }
@@ -294,7 +334,9 @@ export async function lookupStudentAction(
   }));
 
   const hasBlockingPenalty =
-    unpaidFines.length > 0 || activeLoans.some((loan) => loan.isOverdue);
+    unpaidFines.length > 0 ||
+    unresolvedLostBooks.length > 0 ||
+    activeLoans.some((loan) => loan.isOverdue);
 
   return {
     ok: true,
@@ -302,9 +344,10 @@ export async function lookupStudentAction(
       id: student.id,
       username: student.username,
       fullName: student.fullName,
-      className: student.className,
+      className: computeStudentClassLabel(student),
       activeLoans,
       unpaidFines,
+      unresolvedLostBooks,
       activeReservations,
       hasBlockingPenalty,
       loanDurationDays: config.loanDurationDays,
@@ -349,7 +392,7 @@ export async function lookupCopyForBorrowAction(
   }
 
   if (copy.condition === 'HILANG') {
-    return { ok: false, error: `Unit ${copy.copyCode} berstatus HILANG dan tidak dapat dipinjam.` };
+    return { ok: false, error: `Unit ${copy.copyCode} berstatus HILANG dan belum diganti.` };
   }
 
   if (copy.status === CopyStatus.BORROWED) {
@@ -368,7 +411,6 @@ export async function lookupCopyForBorrowAction(
   if (copy.status === CopyStatus.RESERVED) {
     if (!activeRes || !studentId || activeRes.studentId !== studentId) {
       if (activeRes) {
-        // Cek apakah ada unit lain dari judul yang sama yang masih AVAILABLE untuk Smart Swap
         const replacement = await prisma.bookCopy.findFirst({
           where: {
             bookId: copy.bookId,
@@ -416,6 +458,7 @@ export async function lookupCopyForBorrowAction(
         OR: [
           { returnedAt: null, dueDate: { lt: now } },
           { returnedAt: { not: null }, fineAmount: { gt: 0 }, isFinePaid: false },
+          { isLostUnresolved: true },
         ],
       },
       select: { id: true },
@@ -424,12 +467,14 @@ export async function lookupCopyForBorrowAction(
     if (blockingItem) {
       return {
         ok: false,
-        error: `Diblokir: Siswa masih memiliki denda belum lunas atau pinjaman terlambat. Buku non-paket ("${copy.book.title}") tidak dapat dipinjam.`,
+        error: `Diblokir: Siswa masih memiliki denda, buku terlambat, atau tanggungan buku hilang. Buku non-paket ("${copy.book.title}") tidak dapat dipinjam.`,
       };
     }
   }
 
-  const dueDate = calculateDueDate(new Date(), config.loanDurationDays);
+  const dueDate = copy.book.isTextbook
+    ? null
+    : calculateDueDate(new Date(), config.loanDurationDays);
 
   return {
     ok: true,
@@ -443,16 +488,12 @@ export async function lookupCopyForBorrowAction(
       effectiveLocation: copy.customLocation || copy.book.shelfLocation,
       isCustomLocation: Boolean(copy.customLocation),
       isTextbook: copy.book.isTextbook,
-      dueDateIso: dueDate.toISOString(),
+      dueDateIso: dueDate ? dueDate.toISOString() : null,
       fromReservationId,
     },
   };
 }
 
-/**
- * Smart Swap: Memindahkan reservasi aktif ke unit lain yang masih AVAILABLE
- * agar unit yang sudah dibawa siswa peminjam dapat langsung masuk keranjang.
- */
 export async function swapReservationAndLookupAction(payload: {
   reservationId: string;
   targetCopyId: string;
@@ -552,9 +593,8 @@ export async function createLoanTransactionAction(payload: {
 
   const config = await getLibraryConfig();
   const now = new Date();
-  const dueDate = calculateDueDate(now, config.loanDurationDays);
+  const regularDueDate = calculateDueDate(now, config.loanDurationDays);
 
-  // Format kode transaksi: TRX-YYYYMMDD-XXX (WIB)
   const wibNow = new Date(now.getTime() + 7 * 60 * 60 * 1000);
   const datePart = wibNow.toISOString().slice(0, 10).replace(/-/g, '');
 
@@ -571,6 +611,7 @@ export async function createLoanTransactionAction(payload: {
           OR: [
             { returnedAt: null, dueDate: { lt: now } },
             { returnedAt: { not: null }, fineAmount: { gt: 0 }, isFinePaid: false },
+            { isLostUnresolved: true },
           ],
         },
         select: { id: true },
@@ -606,7 +647,7 @@ export async function createLoanTransactionAction(payload: {
         }
         if (blockingPenalty && !copy.book.isTextbook) {
           throw new Error(
-            `Siswa memiliki denda/keterlambatan sehingga tidak diizinkan meminjam "${copy.book.title}" (kecuali Buku Paket Belajar).`
+            `Siswa memiliki denda/keterlambatan/buku hilang sehingga tidak diizinkan meminjam "${copy.book.title}" (kecuali Buku Paket Belajar).`
           );
         }
       }
@@ -626,7 +667,7 @@ export async function createLoanTransactionAction(payload: {
             create: copies.map((c) => ({
               copyId: c.id,
               borrowedAt: now,
-              dueDate,
+              dueDate: c.book.isTextbook ? null : regularDueDate,
             })),
           },
         },
@@ -734,11 +775,13 @@ export async function lookupLoanForReturnAction(
       author: copy.book.author,
       coverUrl: copy.book.coverUrl,
       effectiveLocation: copy.customLocation || copy.book.shelfLocation,
+      isTextbook: copy.book.isTextbook,
+      currentCondition: copy.condition,
       studentName: activeItem.loan.student.fullName,
       studentUsername: activeItem.loan.student.username,
-      studentClassName: activeItem.loan.student.className,
+      studentClassName: computeStudentClassLabel(activeItem.loan.student),
       borrowedAt: activeItem.borrowedAt.toISOString(),
-      dueDate: activeItem.dueDate.toISOString(),
+      dueDate: activeItem.dueDate ? activeItem.dueDate.toISOString() : null,
       isOverdue: fine.isOverdue,
       overdueDays: fine.overdueDays,
       fineAmount: fine.fineAmount,
@@ -748,79 +791,181 @@ export async function lookupLoanForReturnAction(
   };
 }
 
-export async function confirmReturnAction(payload: {
-  loanItemId: string;
+export async function lookupAllStudentReturnsAction(
+  usernameInput: string
+): Promise<ActionResult<{ student: LookedUpStudent; returnItems: ReturnLookupInfo[] }>> {
+  const studentRes = await lookupStudentAction(usernameInput);
+  if (!studentRes.ok || !studentRes.data) {
+    return { ok: false, error: studentRes.error };
+  }
+
+  const config = await getLibraryConfig();
+  const now = new Date();
+
+  const items = await prisma.loanItem.findMany({
+    where: {
+      returnedAt: null,
+      loan: { studentId: studentRes.data.id },
+    },
+    orderBy: { borrowedAt: 'asc' },
+    include: {
+      loan: { include: { student: true } },
+      copy: { include: { book: true } },
+    },
+  });
+
+  const returnItems: ReturnLookupInfo[] = items.map((item) => {
+    const fine = calculateFine(item.dueDate, now, config);
+    return {
+      loanItemId: item.id,
+      loanCode: item.loan.loanCode,
+      copyId: item.copyId,
+      copyCode: item.copy.copyCode,
+      bookTitle: item.copy.book.title,
+      author: item.copy.book.author,
+      coverUrl: item.copy.book.coverUrl,
+      effectiveLocation: item.copy.customLocation || item.copy.book.shelfLocation,
+      isTextbook: item.copy.book.isTextbook,
+      currentCondition: item.copy.condition,
+      studentName: item.loan.student.fullName,
+      studentUsername: item.loan.student.username,
+      studentClassName: computeStudentClassLabel(item.loan.student),
+      borrowedAt: item.borrowedAt.toISOString(),
+      dueDate: item.dueDate ? item.dueDate.toISOString() : null,
+      isOverdue: fine.isOverdue,
+      overdueDays: fine.overdueDays,
+      fineAmount: fine.fineAmount,
+      finePerDay: config.finePerDay,
+      maxFineAmount: config.maxFineAmount,
+    };
+  });
+
+  return {
+    ok: true,
+    data: {
+      student: studentRes.data,
+      returnItems,
+    },
+  };
+}
+
+function mapReturnConditionToCopy(choice: ReturnConditionChoice): {
+  copyCondition: CopyCondition;
+  isLostUnresolved: boolean;
+} {
+  switch (choice) {
+    case 'RUSAK_RINGAN':
+      return { copyCondition: CopyCondition.RUSAK_RINGAN, isLostUnresolved: false };
+    case 'HILANG_DIGANTI':
+      return { copyCondition: CopyCondition.BAIK, isLostUnresolved: false };
+    case 'HILANG_BELUM_DIGANTI':
+      return { copyCondition: CopyCondition.HILANG, isLostUnresolved: true };
+    case 'BAIK':
+    default:
+      return { copyCondition: CopyCondition.BAIK, isLostUnresolved: false };
+  }
+}
+
+export async function confirmBatchReturnAction(payload: {
+  items: { loanItemId: string; returnCondition: ReturnConditionChoice }[];
   payFineNow: boolean;
-}): Promise<ActionResult<{ fineAmount: number; isFinePaid: boolean }>> {
+}): Promise<ActionResult<{ count: number; totalFine: number }>> {
   const actor = await requireRole([Role.PETUGAS, Role.ADMIN]);
+  if (payload.items.length === 0) {
+    return { ok: false, error: 'Daftar pengembalian masih kosong.' };
+  }
+
   const config = await getLibraryConfig();
   const now = new Date();
 
   try {
-    const res = await prisma.$transaction(async (tx) => {
-      const item = await tx.loanItem.findUnique({
-        where: { id: payload.loanItemId },
+    const summary = await prisma.$transaction(async (tx) => {
+      const ids = payload.items.map((i) => i.loanItemId);
+      const conditionMap = new Map(payload.items.map((i) => [i.loanItemId, i.returnCondition]));
+
+      const dbItems = await tx.loanItem.findMany({
+        where: { id: { in: ids }, returnedAt: null },
         include: {
           copy: { include: { book: true } },
           loan: { include: { student: true } },
         },
       });
 
-      if (!item || item.returnedAt !== null) {
-        throw new Error('Item peminjaman tidak ditemukan atau sudah dikembalikan.');
+      if (dbItems.length !== ids.length) {
+        throw new Error('Sebagian item tidak ditemukan atau sudah dikembalikan.');
       }
 
-      const fine = calculateFine(item.dueDate, now, config);
-      const isFinePaid = fine.fineAmount > 0 ? payload.payFineNow : false;
+      let totalFine = 0;
+      const logItems: {
+        copyCode: string;
+        studentUsername: string;
+        returnCondition: ReturnConditionChoice;
+        fineAmount: number;
+      }[] = [];
 
-      await tx.loanItem.update({
-        where: { id: item.id },
-        data: {
-          returnedAt: now,
+      for (const item of dbItems) {
+        const choice = conditionMap.get(item.id) ?? 'BAIK';
+        const { copyCondition, isLostUnresolved } = mapReturnConditionToCopy(choice);
+        const fine = calculateFine(item.dueDate, now, config);
+        const isFinePaid = fine.fineAmount > 0 ? payload.payFineNow : false;
+        totalFine += fine.fineAmount;
+
+        await tx.loanItem.update({
+          where: { id: item.id },
+          data: {
+            returnedAt: now,
+            fineAmount: fine.fineAmount,
+            isFinePaid,
+            returnCondition: choice,
+            isLostUnresolved,
+          },
+        });
+
+        await tx.bookCopy.update({
+          where: { id: item.copyId },
+          data: {
+            status: CopyStatus.AVAILABLE,
+            condition: copyCondition,
+          },
+        });
+
+        logItems.push({
+          copyCode: item.copy.copyCode,
+          studentUsername: item.loan.student.username,
+          returnCondition: choice,
           fineAmount: fine.fineAmount,
-          isFinePaid,
-        },
-      });
+        });
+      }
 
-      await tx.bookCopy.update({
-        where: { id: item.copyId },
-        data: { status: CopyStatus.AVAILABLE },
-      });
-
-      return {
-        loanItemId: item.id,
-        loanCode: item.loan.loanCode,
-        copyCode: item.copy.copyCode,
-        studentUsername: item.loan.student.username,
-        fineAmount: fine.fineAmount,
-        isFinePaid,
-      };
+      return { totalFine, logItems };
     });
 
     await createAuditLog({
       actorId: actor.id,
-      action: res.fineAmount > 0 && res.isFinePaid ? 'RETURN_BOOK_AND_PAY_FINE' : 'RETURN_BOOK',
+      action:
+        summary.totalFine > 0 && payload.payFineNow
+          ? 'RETURN_BOOK_AND_PAY_FINE'
+          : 'RETURN_BOOK',
       entityType: 'LOAN_ITEM',
-      entityId: res.loanItemId,
+      entityId: payload.items[0].loanItemId,
       details: {
-        loanCode: res.loanCode,
-        copyCode: res.copyCode,
-        studentUsername: res.studentUsername,
-        fineAmount: res.fineAmount,
-        isFinePaid: res.isFinePaid,
+        count: summary.logItems.length,
+        totalFine: summary.totalFine,
+        isFinePaid: summary.totalFine > 0 ? payload.payFineNow : false,
+        items: summary.logItems,
       },
     });
 
     revalidateCirculationPaths();
     return {
       ok: true,
-      data: { fineAmount: res.fineAmount, isFinePaid: res.isFinePaid },
+      data: { count: summary.logItems.length, totalFine: summary.totalFine },
       message:
-        res.fineAmount > 0
-          ? res.isFinePaid
-            ? `Pengembalian ${res.copyCode} & pelunasan denda Rp${res.fineAmount.toLocaleString('id-ID')} berhasil.`
-            : `Pengembalian ${res.copyCode} berhasil dicatat dengan tunggakan denda Rp${res.fineAmount.toLocaleString('id-ID')}.`
-          : `Pengembalian ${res.copyCode} berhasil dikonfirmasi.`,
+        summary.totalFine > 0
+          ? payload.payFineNow
+            ? `${summary.logItems.length} buku dikembalikan & denda Rp${summary.totalFine.toLocaleString('id-ID')} lunas.`
+            : `${summary.logItems.length} buku dikembalikan (tunggakan denda Rp${summary.totalFine.toLocaleString('id-ID')}).`
+          : `${summary.logItems.length} buku berhasil dikembalikan.`,
     };
   } catch (error) {
     return {
@@ -828,6 +973,53 @@ export async function confirmReturnAction(payload: {
       error: error instanceof Error ? error.message : 'Gagal memproses pengembalian.',
     };
   }
+}
+
+export async function resolveLostBookAction(loanItemId: string): Promise<ActionResult> {
+  const actor = await requireRole([Role.PETUGAS, Role.ADMIN]);
+
+  const item = await prisma.loanItem.findUnique({
+    where: { id: loanItemId },
+    include: {
+      copy: true,
+      loan: { include: { student: true } },
+    },
+  });
+
+  if (!item || !item.isLostUnresolved) {
+    return { ok: false, error: 'Catatan buku hilang belum diganti tidak ditemukan.' };
+  }
+
+  await prisma.$transaction([
+    prisma.loanItem.update({
+      where: { id: loanItemId },
+      data: {
+        isLostUnresolved: false,
+        returnCondition: 'HILANG_DIGANTI',
+      },
+    }),
+    prisma.bookCopy.update({
+      where: { id: item.copyId },
+      data: { condition: CopyCondition.BAIK },
+    }),
+  ]);
+
+  await createAuditLog({
+    actorId: actor.id,
+    action: 'REPLACE_LOST_BOOK',
+    entityType: 'LOAN_ITEM',
+    entityId: item.id,
+    details: {
+      copyCode: item.copy.copyCode,
+      studentUsername: item.loan.student.username,
+    },
+  });
+
+  revalidateCirculationPaths();
+  return {
+    ok: true,
+    message: `Penggantian buku ${item.copy.copyCode} telah dikonfirmasi. Kondisi unit kembali BAIK.`,
+  };
 }
 
 export async function settleUnpaidFineAction(loanItemId: string): Promise<ActionResult> {
@@ -988,9 +1180,9 @@ export async function traceExemplarData(
             loanCode: activeItem.loan.loanCode,
             studentName: activeItem.loan.student.fullName,
             studentUsername: activeItem.loan.student.username,
-            studentClassName: activeItem.loan.student.className,
+            studentClassName: computeStudentClassLabel(activeItem.loan.student),
             borrowedAt: activeItem.borrowedAt.toISOString(),
-            dueDate: activeItem.dueDate.toISOString(),
+            dueDate: activeItem.dueDate ? activeItem.dueDate.toISOString() : null,
             isOverdue: activeFine?.isOverdue ?? false,
             overdueDays: activeFine?.overdueDays ?? 0,
             estimatedFine: activeFine?.fineAmount ?? 0,
@@ -1000,7 +1192,7 @@ export async function traceExemplarData(
         ? {
             studentName: activeRes.student.fullName,
             studentUsername: activeRes.student.username,
-            studentClassName: activeRes.student.className,
+            studentClassName: computeStudentClassLabel(activeRes.student),
             reservedAt: activeRes.reservedAt.toISOString(),
             expiresAt: activeRes.expiresAt.toISOString(),
           }
@@ -1010,10 +1202,11 @@ export async function traceExemplarData(
         loanCode: item.loan.loanCode,
         studentName: item.loan.student.fullName,
         studentUsername: item.loan.student.username,
-        studentClassName: item.loan.student.className,
+        studentClassName: computeStudentClassLabel(item.loan.student),
         borrowedAt: item.borrowedAt.toISOString(),
-        dueDate: item.dueDate.toISOString(),
+        dueDate: item.dueDate ? item.dueDate.toISOString() : null,
         returnedAt: item.returnedAt ? item.returnedAt.toISOString() : null,
+        returnCondition: item.returnCondition,
         fineAmount: item.fineAmount,
         isFinePaid: item.isFinePaid,
       })),
@@ -1027,4 +1220,3 @@ export async function traceExemplarAction(
   await requireRole([Role.PETUGAS, Role.ADMIN]);
   return traceExemplarData(copyCodeInput);
 }
-

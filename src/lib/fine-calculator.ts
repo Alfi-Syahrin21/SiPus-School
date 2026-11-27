@@ -28,12 +28,17 @@ export interface FineCalculationResult {
 /**
  * Menghitung jumlah hari terlambat & nominal denda:
  * Total Denda = min(hari_terlambat * finePerDay, maxFineAmount)
+ * Jika dueDate === null (Buku Paket Belajar), selalu bebas denda.
  */
 export function calculateFine(
-  dueDate: Date,
+  dueDate: Date | null | undefined,
   referenceDate: Date = new Date(),
   options: { finePerDay?: number; maxFineAmount?: number } = {}
 ): FineCalculationResult {
+  if (!dueDate) {
+    return { isOverdue: false, overdueDays: 0, fineAmount: 0 };
+  }
+
   const finePerDay = options.finePerDay ?? 500;
   const maxFineAmount = options.maxFineAmount ?? 100000;
 
@@ -51,4 +56,3 @@ export function calculateFine(
     fineAmount,
   };
 }
-

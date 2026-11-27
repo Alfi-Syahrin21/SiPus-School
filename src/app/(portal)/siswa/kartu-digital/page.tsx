@@ -2,6 +2,7 @@ import { Role } from '@prisma/client';
 import QRCode from 'qrcode';
 import { requireRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { computeStudentClassLabel } from '@/lib/class-level';
 import { DigitalMemberCard } from '@/components/digital-member-card';
 
 export default async function SiswaKartuDigitalPage() {
@@ -12,12 +13,16 @@ export default async function SiswaKartuDigitalPage() {
     select: {
       username: true,
       fullName: true,
+      entryYear: true,
+      major: true,
+      classGroup: true,
       className: true,
       isActive: true,
     },
   });
 
   const username = student?.username ?? sessionUser.username;
+  const classLabel = student ? computeStudentClassLabel(student) : sessionUser.className;
   const qrDataUrl = await QRCode.toDataURL(username, {
     width: 320,
     margin: 1,
@@ -38,7 +43,7 @@ export default async function SiswaKartuDigitalPage() {
       <DigitalMemberCard
         fullName={student?.fullName ?? sessionUser.fullName}
         username={username}
-        className={student?.className ?? sessionUser.className}
+        className={classLabel}
         isActive={student?.isActive ?? true}
         qrDataUrl={qrDataUrl}
         showBrightnessHint

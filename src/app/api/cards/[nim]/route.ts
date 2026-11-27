@@ -2,6 +2,7 @@ import { Role } from '@prisma/client';
 import QRCode from 'qrcode';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { computeStudentClassLabel } from '@/lib/class-level';
 import { renderMemberCardPdfBuffer } from '@/components/member-card-pdf';
 
 export async function GET(
@@ -31,6 +32,9 @@ export async function GET(
       username: true,
       fullName: true,
       role: true,
+      entryYear: true,
+      major: true,
+      classGroup: true,
       className: true,
       isActive: true,
     },
@@ -49,7 +53,7 @@ export async function GET(
   const pdfBuffer = await renderMemberCardPdfBuffer({
     fullName: student.fullName,
     username: student.username,
-    className: student.className,
+    className: computeStudentClassLabel(student),
     isActive: student.isActive,
     qrDataUrl,
   });

@@ -185,7 +185,11 @@ export function ExemplarTracing({
                       </div>
                       <div>
                         <span className="opacity-75">Jatuh Tempo:</span>{' '}
-                        <strong>{formatDate(result.activeBorrower.dueDate)}</strong>
+                        <strong>
+                          {result.activeBorrower.dueDate
+                            ? formatDate(result.activeBorrower.dueDate)
+                            : 'Pinjaman Paket'}
+                        </strong>
                       </div>
                     </div>
                     {result.activeBorrower.isOverdue && (

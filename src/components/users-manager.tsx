@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from 'react';
 import {
+  Info,
   KeyRound,
   Pencil,
   Plus,
@@ -20,6 +21,10 @@ import {
   toggleUserActiveAction,
   updateUserAction,
 } from '@/actions/users';
+import {
+  computeStudentClassLabel,
+  getDefaultEntryYearOptions,
+} from '@/lib/class-level';
 import { DigitalMemberCard } from '@/components/digital-member-card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -34,7 +39,10 @@ export interface UserRow {
   username: string;
   fullName: string;
   role: Role;
-  className: string | null;
+  entryYear: number | null;
+  major: string | null;
+  classGroup: string | null;
+  classLabel: string | null;
   isActive: boolean;
   activeLoanCount: number;
 }
@@ -43,11 +51,22 @@ interface UsersManagerProps {
   mode: 'admin' | 'petugas';
   currentUserId: string;
   initialUsers: UserRow[];
+  majors: string[];
+  classGroups: string[];
 }
 
-export function UsersManager({ mode, currentUserId, initialUsers }: UsersManagerProps) {
+export function UsersManager({
+  mode,
+  currentUserId,
+  initialUsers,
+  majors,
+  classGroups,
+}: UsersManagerProps) {
   const isAdminMode = mode === 'admin';
   const [isPending, startTransition] = useTransition();
+
+  const yearOptions = useMemo(() => getDefaultEntryYearOptions(), []);
+  const defaultEntryYear = yearOptions[1] ?? new Date().getFullYear();
 
   const [roleFilter, setRoleFilter] = useState<'ALL' | 'PETUGAS' | 'SISWA'>(
     isAdminMode ? 'ALL' : 'SISWA'
@@ -61,8 +80,9 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
   const [formRole, setFormRole] = useState<Role>('SISWA');
   const [formUsername, setFormUsername] = useState('');
   const [formFullName, setFormFullName] = useState('');
-  const [formClassName, setFormClassName] = useState('');
-  const [formPassword, setFormPassword] = useState('');
+  const [formEntryYear, setFormEntryYear] = useState<string>(String(defaultEntryYear));
+  const [formMajor, setFormMajor] = useState<string>(majors[0] ?? 'MIPA');
+  const [formClassGroup, setFormClassGroup] = useState<string>(classGroups[0] ?? '1');
 
   const [resetTarget, setResetTarget] = useState<UserRow | null>(null);
   const [newPassword, setNewPassword] = useState('');
@@ -71,6 +91,47 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
     user: UserRow;
     qrDataUrl: string;
   } | null>(null);
+
+  const classOptions = useMemo(() => {
+    const classes = new Set<string>();
+    for (const u of initialUsers) {
+      if (u.role === 'SISWA' && u.classLabel) {
+        classes.add(u.classLabel);
+      }
+    }
+    return Array.from(classes).sort();
+  }, [initialUsers]);
+
+  const filteredUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return initialUsers.filter((u) => {
+      if (isAdminMode) {
+        if (roleFilter === 'PETUGAS' && u.role !== 'PETUGAS') return false;
+        if (roleFilter === 'SISWA' && u.role !== 'SISWA') return false;
+      } else {
+        if (u.role !== 'SISWA') return false;
+      }
+
+      if (classFilter !== 'ALL' && u.classLabel !== classFilter) return false;
+
+      if (!q) return true;
+      return (
+        u.fullName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        (u.classLabel?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [initialUsers, isAdminMode, roleFilter, classFilter, searchQuery]);
+
+  const previewComputedClass = useMemo(() => {
+    const yr = Number.parseInt(formEntryYear, 10);
+    if (Number.isNaN(yr)) return null;
+    return computeStudentClassLabel({
+      entryYear: yr,
+      major: formMajor,
+      classGroup: formClassGroup,
+    });
+  }, [formEntryYear, formMajor, formClassGroup]);
 
   const handleOpenCardPreview = async (user: UserRow) => {
     try {
@@ -85,43 +146,14 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
     }
   };
 
-  const classOptions = useMemo(() => {
-    const classes = new Set<string>();
-    for (const u of initialUsers) {
-      if (u.role === 'SISWA' && u.className) {
-        classes.add(u.className);
-      }
-    }
-    return Array.from(classes).sort();
-  }, [initialUsers]);
-
-  const filteredUsers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return initialUsers.filter((u) => {
-      if (isAdminMode) {
-        if (roleFilter === 'PETUGAS' && u.role !== 'PETUGAS') return false;
-        if (roleFilter === 'SISWA' && u.role !== 'SISWA') return false;
-      } else {
-        if (u.role !== 'SISWA') return false;
-        if (classFilter !== 'ALL' && u.className !== classFilter) return false;
-      }
-
-      if (!q) return true;
-      return (
-        u.fullName.toLowerCase().includes(q) ||
-        u.username.toLowerCase().includes(q) ||
-        (u.className?.toLowerCase().includes(q) ?? false)
-      );
-    });
-  }, [initialUsers, isAdminMode, roleFilter, classFilter, searchQuery]);
-
   const openCreateModal = () => {
     setEditingUser(null);
     setFormRole(isAdminMode && roleFilter === 'PETUGAS' ? 'PETUGAS' : 'SISWA');
     setFormUsername('');
     setFormFullName('');
-    setFormClassName('');
-    setFormPassword('');
+    setFormEntryYear(String(defaultEntryYear));
+    setFormMajor(majors[0] ?? 'MIPA');
+    setFormClassGroup(classGroups[0] ?? '1');
     setFormOpen(true);
   };
 
@@ -130,8 +162,9 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
     setFormRole(user.role);
     setFormUsername(user.username);
     setFormFullName(user.fullName);
-    setFormClassName(user.className ?? '');
-    setFormPassword('');
+    setFormEntryYear(String(user.entryYear ?? defaultEntryYear));
+    setFormMajor(user.major ?? majors[0] ?? 'MIPA');
+    setFormClassGroup(user.classGroup ?? classGroups[0] ?? '1');
     setFormOpen(true);
   };
 
@@ -142,8 +175,9 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
     fd.set('role', isAdminMode ? formRole : 'SISWA');
     fd.set('username', formUsername);
     fd.set('fullName', formFullName);
-    fd.set('className', formClassName);
-    if (!editingUser) fd.set('password', formPassword);
+    fd.set('entryYear', formEntryYear);
+    fd.set('major', formMajor);
+    fd.set('classGroup', formClassGroup);
 
     startTransition(async () => {
       const res = editingUser ? await updateUserAction(fd) : await createUserAction(fd);
@@ -188,12 +222,12 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            {isAdminMode ? 'Manajemen Akun Pengguna' : 'Data Anggota Siswa'}
+            {isAdminMode ? 'Kelola Akun Petugas & Siswa' : 'Data Anggota Siswa'}
           </h1>
           <p className="text-sm text-slate-500">
             {isAdminMode
-              ? 'Kelola akun Petugas (NIP) dan Siswa (NIM), status aktif, serta reset password.'
-              : 'Daftarkan akun Siswa (NIM), kelola profil kelas, dan pantau status pinjaman aktif.'}
+              ? 'Kelola akun Petugas dan Siswa, angkatan/kelas otomatis, status aktif, serta reset password.'
+              : 'Daftarkan akun Siswa, kelola tahun masuk & kelas otomatis, serta pantau pinjaman aktif.'}
           </p>
         </div>
 
@@ -205,52 +239,57 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
 
       {/* Filter & Search Bar */}
       <Card>
-        <CardContent className="flex flex-col gap-3 p-4 md:flex-row md:items-center md:justify-between">
-          {isAdminMode ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { key: 'ALL', label: 'Semua Akun' },
-                  { key: 'PETUGAS', label: 'Petugas (NIP)' },
-                  { key: 'SISWA', label: 'Siswa (NIM)' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setRoleFilter(tab.key)}
-                  className={cn(
-                    'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
-                    roleFilter === tab.key
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  )}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="w-full md:w-56">
-              <Select value={classFilter} onChange={(e) => setClassFilter(e.target.value)}>
-                <option value="ALL">Semua Kelas / Jurusan</option>
-                {classOptions.map((cls) => (
-                  <option key={cls} value={cls}>
-                    {cls}
-                  </option>
+        <CardContent className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdminMode && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { key: 'ALL', label: 'Semua Akun' },
+                    { key: 'PETUGAS', label: 'Petugas' },
+                    { key: 'SISWA', label: 'Siswa' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => {
+                      setRoleFilter(tab.key);
+                      if (tab.key === 'PETUGAS') setClassFilter('ALL');
+                    }}
+                    className={cn(
+                      'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
+                      roleFilter === tab.key
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    )}
+                  >
+                    {tab.label}
+                  </button>
                 ))}
-              </Select>
-            </div>
-          )}
+              </div>
+            )}
 
-          <div className="relative w-full md:w-80">
+            {(!isAdminMode || roleFilter !== 'PETUGAS') && (
+              <div className="w-full sm:w-52">
+                <Select value={classFilter} onChange={(e) => setClassFilter(e.target.value)}>
+                  <option value="ALL">Semua Kelas</option>
+                  {classOptions.map((cls) => (
+                    <option key={cls} value={cls}>
+                      {cls}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+          </div>
+
+          <div className="relative w-full lg:w-80">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                isAdminMode ? 'Cari nama, NIP, atau NIM...' : 'Cari nama atau NIM siswa...'
-              }
+              placeholder="Cari nama, username, atau kelas (misal XI MIPA 1)..."
               className="pl-9"
             />
           </div>
@@ -263,7 +302,7 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                <th className="px-4 py-3">Username / ID</th>
+                <th className="px-4 py-3">Username</th>
                 <th className="px-4 py-3">Nama Lengkap</th>
                 {isAdminMode && <th className="px-4 py-3">Peran</th>}
                 <th className="px-4 py-3">Kelas</th>
@@ -304,7 +343,20 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
                           </Badge>
                         </td>
                       )}
-                      <td className="px-4 py-3 text-slate-600">{u.className ?? '-'}</td>
+                      <td className="px-4 py-3">
+                        {u.classLabel ? (
+                          <div className="space-y-0.5">
+                            <span className="font-medium text-slate-800">{u.classLabel}</span>
+                            {u.entryYear && (
+                              <p className="font-mono text-[11px] text-slate-400">
+                                Angkatan {u.entryYear}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
+                      </td>
                       {!isAdminMode && (
                         <td className="px-4 py-3">
                           {u.activeLoanCount > 0 ? (
@@ -321,7 +373,7 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center justify-end gap-1.5">
-                          {!isAdminMode && (
+                          {u.role === 'SISWA' && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -392,11 +444,17 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
       <Dialog
         open={formOpen}
         onOpenChange={setFormOpen}
-        title={editingUser ? 'Edit Profil Pengguna' : isAdminMode ? 'Tambah Akun Baru' : 'Daftarkan Siswa Baru'}
+        title={
+          editingUser
+            ? 'Edit Profil Pengguna'
+            : isAdminMode
+              ? 'Tambah Akun Baru'
+              : 'Daftarkan Siswa Baru'
+        }
         description={
           editingUser
             ? 'Perbarui data identitas pengguna.'
-            : 'Pastikan NIP atau NIM bersifat unik.'
+            : 'Username harus unik; password awal otomatis disamakan dengan username.'
         }
       >
         <form onSubmit={handleFormSubmit} className="space-y-4">
@@ -408,25 +466,19 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
                 onChange={(e) => setFormRole(e.target.value as Role)}
                 disabled={Boolean(editingUser)}
               >
-                <option value="SISWA">Siswa (NIM)</option>
-                <option value="PETUGAS">Petugas Perpustakaan (NIP)</option>
+                <option value="SISWA">Siswa</option>
+                <option value="PETUGAS">Petugas</option>
               </Select>
             </div>
           )}
 
           <div className="space-y-1.5">
-            <label className="block text-sm font-medium text-slate-700">
-              {(isAdminMode ? formRole : 'SISWA') === 'PETUGAS' ? 'NIP Petugas' : 'NIM / NIS Siswa'}
-            </label>
+            <label className="block text-sm font-medium text-slate-700">Username / ID</label>
             <Input
               value={formUsername}
               onChange={(e) => setFormUsername(e.target.value)}
               required
-              placeholder={
-                (isAdminMode ? formRole : 'SISWA') === 'PETUGAS'
-                  ? 'Contoh: 198501012010011001'
-                  : 'Contoh: 231402099'
-              }
+              placeholder="Masukkan ID unik pengguna"
               className="font-mono"
             />
           </div>
@@ -442,28 +494,61 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
           </div>
 
           {(isAdminMode ? formRole : 'SISWA') === 'SISWA' && (
-            <div className="space-y-1.5">
-              <label className="block text-sm font-medium text-slate-700">Kelas / Jurusan</label>
-              <Input
-                value={formClassName}
-                onChange={(e) => setFormClassName(e.target.value)}
-                required
-                placeholder="Contoh: XI IPA 2"
-              />
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-700">Tahun Masuk</label>
+                  <Input
+                    type="number"
+                    min={2015}
+                    max={2050}
+                    required
+                    value={formEntryYear}
+                    onChange={(e) => setFormEntryYear(e.target.value)}
+                    className="font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-700">Jurusan</label>
+                  <Select value={formMajor} onChange={(e) => setFormMajor(e.target.value)}>
+                    {majors.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-700">Lokal Kelas</label>
+                  <Select
+                    value={formClassGroup}
+                    onChange={(e) => setFormClassGroup(e.target.value)}
+                  >
+                    {classGroups.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500">Kelas otomatis saat ini (naik per Juli):</span>
+                <Badge variant="default">{previewComputedClass ?? '-'}</Badge>
+              </div>
             </div>
           )}
 
           {!editingUser && (
-            <div className="space-y-1.5">
-              <label className="block text-sm font-medium text-slate-700">Password Awal</label>
-              <Input
-                type="password"
-                value={formPassword}
-                onChange={(e) => setFormPassword(e.target.value)}
-                required
-                minLength={6}
-                placeholder="Minimal 6 karakter"
-              />
+            <div className="flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
+              <span>
+                Password awal akun baru otomatis disamakan dengan <strong>Username</strong> yang
+                dimasukkan.
+              </span>
             </div>
           )}
 
@@ -484,7 +569,9 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
         onOpenChange={(open) => !open && setResetTarget(null)}
         title="Reset Password Pengguna"
         description={
-          resetTarget ? `Atur password baru untuk ${resetTarget.fullName} (${resetTarget.username}).` : ''
+          resetTarget
+            ? `Atur password baru untuk ${resetTarget.fullName} (${resetTarget.username}).`
+            : ''
         }
         maxWidthClass="max-w-md"
       >
@@ -512,7 +599,7 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
         </form>
       </Dialog>
 
-      {/* Modal Pratinjau & Cetak Kartu Anggota QR (CR-001) */}
+      {/* Modal Pratinjau & Cetak Kartu Anggota QR */}
       <Dialog
         open={Boolean(cardPreview)}
         onOpenChange={(open) => !open && setCardPreview(null)}
@@ -524,7 +611,7 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
           <DigitalMemberCard
             fullName={cardPreview.user.fullName}
             username={cardPreview.user.username}
-            className={cardPreview.user.className}
+            className={cardPreview.user.classLabel}
             isActive={cardPreview.user.isActive}
             qrDataUrl={cardPreview.qrDataUrl}
           />
@@ -533,4 +620,3 @@ export function UsersManager({ mode, currentUserId, initialUsers }: UsersManager
     </div>
   );
 }
-

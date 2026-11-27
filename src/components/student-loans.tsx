@@ -28,7 +28,7 @@ export interface StudentActiveLoanRow {
   coverUrl: string | null;
   isTextbook: boolean;
   borrowedAt: string;
-  dueDate: string;
+  dueDate: string | null;
   extendedCount: number;
   isOverdue: boolean;
   overdueDays: number;
@@ -79,12 +79,12 @@ export function StudentLoans({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Pinjaman Saya</h1>
           <p className="text-sm text-slate-500">
-            Pantau jatuh tempo, estimasi denda, dan ajukan perpanjangan otomatis (+{extensionDays}{' '}
-            hari).
+            Pantau status pinjaman buku Anda, estimasi denda, dan perpanjangan buku reguler (+
+            {extensionDays} hari).
           </p>
         </div>
 
-        <div className="flex gap-1.5 rounded-xl border border-slate-200 bg-white p-1 self-start">
+        <div className="flex gap-1.5 self-start rounded-xl border border-slate-200 bg-white p-1">
           <button
             type="button"
             onClick={() => setTab('active')}
@@ -128,14 +128,18 @@ export function StudentLoans({
             </Card>
           ) : (
             activeLoans.map((loan) => {
+              const isTextbookLoan = loan.isTextbook || !loan.dueDate;
               const canExtend =
-                loan.extendedCount === 0 && !loan.isOverdue && !loan.hasOtherBooking;
+                !isTextbookLoan &&
+                loan.extendedCount === 0 &&
+                !loan.isOverdue &&
+                !loan.hasOtherBooking;
 
               let statusBadge;
-              if (loan.isOverdue) {
-                statusBadge = (
-                  <Badge variant="danger">Terlambat {loan.overdueDays} Hari</Badge>
-                );
+              if (isTextbookLoan) {
+                statusBadge = <Badge variant="info">Pinjaman Paket (Tanpa Jatuh Tempo)</Badge>;
+              } else if (loan.isOverdue) {
+                statusBadge = <Badge variant="danger">Terlambat {loan.overdueDays} Hari</Badge>;
               } else if (loan.daysRemaining <= 2) {
                 statusBadge = (
                   <Badge variant="warning">
@@ -164,8 +168,8 @@ export function StudentLoans({
                           {loan.copyCode}
                         </span>
                         {statusBadge}
-                        {loan.isTextbook && <Badge variant="info">Buku Paket</Badge>}
-                        {loan.extendedCount > 0 && (
+                        {loan.isTextbook && <Badge variant="secondary">Bebas Denda</Badge>}
+                        {!isTextbookLoan && loan.extendedCount > 0 && (
                           <Badge variant="default">Sudah Diperpanjang (+{extensionDays}h)</Badge>
                         )}
                       </div>
@@ -186,7 +190,10 @@ export function StudentLoans({
                           Pinjam: <strong>{formatDate(loan.borrowedAt)}</strong>
                         </span>
                         <span>
-                          Jatuh Tempo: <strong>{formatDate(loan.dueDate)}</strong>
+                          Jatuh Tempo:{' '}
+                          <strong>
+                            {loan.dueDate ? formatDate(loan.dueDate) : 'Tidak Ada (Buku Paket)'}
+                          </strong>
                         </span>
                       </div>
 
@@ -208,25 +215,27 @@ export function StudentLoans({
                       )}
                     </div>
 
-                    <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:items-end">
-                      <Button
-                        size="sm"
-                        disabled={!canExtend || isPending}
-                        onClick={() => handleExtend(loan.id)}
-                      >
-                        <CalendarPlus className="h-4 w-4" />
-                        Perpanjang (+{extensionDays} Hari)
-                      </Button>
-                      {!canExtend && (
-                        <span className="text-[11px] text-slate-500 sm:text-right">
-                          {loan.extendedCount > 0
-                            ? 'Batas perpanjangan 1x tercapai'
-                            : loan.isOverdue
-                              ? 'Sudah lewat jatuh tempo'
-                              : 'Sedang di-booking siswa lain'}
-                        </span>
-                      )}
-                    </div>
+                    {!isTextbookLoan && (
+                      <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:items-end">
+                        <Button
+                          size="sm"
+                          disabled={!canExtend || isPending}
+                          onClick={() => handleExtend(loan.id)}
+                        >
+                          <CalendarPlus className="h-4 w-4" />
+                          Perpanjang (+{extensionDays} Hari)
+                        </Button>
+                        {!canExtend && (
+                          <span className="text-[11px] text-slate-500 sm:text-right">
+                            {loan.extendedCount > 0
+                              ? 'Batas perpanjangan 1x tercapai'
+                              : loan.isOverdue
+                                ? 'Sudah lewat jatuh tempo'
+                                : 'Sedang di-booking siswa lain'}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
               );
@@ -273,7 +282,7 @@ export function StudentLoans({
                         {h.fineAmount === 0 ? (
                           <Badge variant="success">
                             <CheckCircle2 className="mr-1 h-3 w-3" />
-                            Tepat Waktu
+                            Bebas Denda
                           </Badge>
                         ) : h.isFinePaid ? (
                           <Badge variant="secondary">
@@ -296,4 +305,3 @@ export function StudentLoans({
     </div>
   );
 }
-

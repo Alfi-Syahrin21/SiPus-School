@@ -27,6 +27,7 @@ export default async function SiswaKatalogPage() {
         OR: [
           { returnedAt: null, dueDate: { lt: now } },
           { returnedAt: { not: null }, fineAmount: { gt: 0 }, isFinePaid: false },
+          { isLostUnresolved: true },
         ],
       },
       select: { id: true },

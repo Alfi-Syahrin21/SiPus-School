@@ -1,6 +1,7 @@
 import { Role } from '@prisma/client';
 import { requireRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { computeStudentClassLabel } from '@/lib/class-level';
 import { PortalNavbar } from '@/components/portal-navbar';
 
 export default async function PortalLayout({
@@ -10,7 +11,11 @@ export default async function PortalLayout({
 }) {
   const user = await requireRole([Role.SISWA]);
 
-  const [activeLoanCount, activeBookingCount] = await Promise.all([
+  const [studentRow, activeLoanCount, activeBookingCount] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: user.id },
+      select: { entryYear: true, major: true, classGroup: true, className: true },
+    }),
     prisma.loanItem.count({
       where: {
         returnedAt: null,
@@ -26,13 +31,15 @@ export default async function PortalLayout({
     }),
   ]);
 
+  const classLabel = studentRow ? computeStudentClassLabel(studentRow) : user.className;
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-50">
       <PortalNavbar
         user={{
           fullName: user.fullName,
           username: user.username,
-          className: user.className,
+          className: classLabel,
         }}
         activeLoanCount={activeLoanCount}
         activeBookingCount={activeBookingCount}

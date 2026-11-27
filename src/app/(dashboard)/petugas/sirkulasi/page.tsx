@@ -2,6 +2,7 @@ import { ExtensionStatus, ReservationStatus, Role } from '@prisma/client';
 import { requireRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { expireStaleReservations } from '@/lib/reservations';
+import { computeStudentClassLabel } from '@/lib/class-level';
 import {
   PosCirculation,
   type ActiveReservationRow,
@@ -46,7 +47,7 @@ export default async function PetugasSirkulasiPage({
     studentId: r.studentId,
     studentName: r.student.fullName,
     studentUsername: r.student.username,
-    studentClassName: r.student.className,
+    studentClassName: computeStudentClassLabel(r.student),
     bookTitle: r.book.title,
     copyId: r.copyId,
     copyCode: r.copy.copyCode,
@@ -61,7 +62,7 @@ export default async function PetugasSirkulasiPage({
     bookTitle: ext.copy.book.title,
     studentName: ext.loan.student.fullName,
     studentUsername: ext.loan.student.username,
-    dueDate: ext.dueDate.toISOString(),
+    dueDate: ext.dueDate ? ext.dueDate.toISOString() : '',
   }));
 
   return (

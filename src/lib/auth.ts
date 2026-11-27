@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation';
 import { authConfig, getHomePathByRole } from '@/auth.config';
 import { prisma } from '@/lib/prisma';
 import { createAuditLog } from '@/lib/audit';
+import { computeStudentClassLabel } from '@/lib/class-level';
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
@@ -55,7 +56,15 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           username: user.username,
           fullName: user.fullName,
           role: user.role,
-          className: user.className,
+          className:
+            user.role === Role.SISWA
+              ? computeStudentClassLabel({
+                  entryYear: user.entryYear,
+                  major: user.major,
+                  classGroup: user.classGroup,
+                  className: user.className,
+                })
+              : null,
           name: user.fullName,
         };
       },

@@ -48,10 +48,12 @@ export default async function SiswaPinjamanPage() {
   for (const item of items) {
     if (!item.returnedAt) {
       const fine = calculateFine(item.dueDate, now, config);
-      const diffDays = Math.max(
-        0,
-        Math.floor((item.dueDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
-      );
+      const diffDays = item.dueDate
+        ? Math.max(
+            0,
+            Math.floor((item.dueDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
+          )
+        : 0;
 
       activeLoans.push({
         id: item.id,
@@ -63,7 +65,7 @@ export default async function SiswaPinjamanPage() {
         coverUrl: item.copy.book.coverUrl,
         isTextbook: item.copy.book.isTextbook,
         borrowedAt: item.borrowedAt.toISOString(),
-        dueDate: item.dueDate.toISOString(),
+        dueDate: item.dueDate ? item.dueDate.toISOString() : null,
         extendedCount: item.extendedCount,
         isOverdue: fine.isOverdue,
         overdueDays: fine.overdueDays,
