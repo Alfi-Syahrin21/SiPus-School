@@ -1,10 +1,69 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { PrismaClient, Role, CopyStatus, CopyCondition } from '@prisma/client';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
 
 const prisma = new PrismaClient();
+const BOOK_COVERS_BUCKET = 'book-covers';
+
+function getMimeType(fileName: string): string {
+  const ext = path.extname(fileName).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  return 'image/jpeg';
+}
+
+function slugifyTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function getSupabaseAdmin(): SupabaseClient | null {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return null;
+  return createClient(url, key, { auth: { persistSession: false } });
+}
+
+async function uploadSeedCover(
+  supabase: SupabaseClient | null,
+  coverFile: string | undefined,
+  title: string
+): Promise<string | null> {
+  if (!supabase || !coverFile) return null;
+
+  const fullPath = path.join(process.cwd(), 'Cover', coverFile);
+  if (!fs.existsSync(fullPath)) {
+    console.warn(`⚠️ File sampul tidak ditemukan: ${fullPath}`);
+    return null;
+  }
+
+  const ext = path.extname(coverFile).toLowerCase() || '.jpg';
+  const storagePath = `covers/seed-${slugifyTitle(title)}${ext}`;
+  const buffer = fs.readFileSync(fullPath);
+
+  const { error } = await supabase.storage
+    .from(BOOK_COVERS_BUCKET)
+    .upload(storagePath, buffer, {
+      contentType: getMimeType(coverFile),
+      upsert: true,
+    });
+
+  if (error) {
+    console.warn(`⚠️ Gagal upload sampul "${coverFile}": ${error.message}`);
+    return null;
+  }
+
+  const { data } = supabase.storage.from(BOOK_COVERS_BUCKET).getPublicUrl(storagePath);
+  return data.publicUrl;
+}
 
 async function main() {
-  console.log('🌱 Memulai proses seeding ulang SIPus-Sekolah (30 Master Buku)...');
+  console.log('🌱 Memulai proses seeding ulang SIPus-Sekolah (24 Master Buku + Sampul Supabase)...');
 
   // 1. Konfigurasi Sistem Default
   const configs = [
@@ -134,7 +193,47 @@ async function main() {
   });
   console.log('✅ Akun default & sampel siswa siap.');
 
-  // 3. Seed 30 Master Buku & Eksemplar Fisik (Format kode: BKA-0001 .. dst.)
+  // 3. Hapus 6 master buku yang dikecualikan (jika ada di DB & belum memiliki riwayat peminjaman)
+  const removedTitles = [
+    'Sejarah Nasional Indonesia Jilid 1',
+    'Riwayat Sang Kala (A Brief History of Time)',
+    'Algoritma dan Pemrograman dalam Bahasa C & C++',
+    'Belajar Dasar Pemrograman Web Modern',
+    'Kamus Besar Bahasa Indonesia (KBBI) Edisi V',
+    'Habibie & Ainun',
+  ];
+
+  for (const title of removedTitles) {
+    const target = await prisma.book.findFirst({
+      where: { title },
+      include: {
+        copies: {
+          include: {
+            _count: { select: { loanItems: true, reservations: true } },
+          },
+        },
+      },
+    });
+    if (!target) continue;
+
+    const hasTransactions = target.copies.some(
+      (c) => c._count.loanItems > 0 || c._count.reservations > 0
+    );
+    if (hasTransactions) {
+      console.warn(`⚠️ Buku "${title}" memiliki riwayat transaksi sehingga tidak dihapus otomatis.`);
+      continue;
+    }
+
+    await prisma.book.delete({ where: { id: target.id } });
+    console.log(`🗑️ Menghapus master buku lama: ${title}`);
+  }
+
+  // 4. Seed 24 Master Buku, Sampul Supabase Storage, & Eksemplar Fisik (Format kode: BKA-0001 .. dst.)
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    console.warn('⚠️ Supabase Storage env tidak ditemukan; sampul tidak diunggah.');
+  }
+
   const sampleBooks: {
     isbn: string;
     title: string;
@@ -146,6 +245,7 @@ async function main() {
     shelfLocation: string;
     isTextbook: boolean;
     copyCount: number;
+    coverFile?: string;
   }[] = [
     {
       isbn: '978-979-3062-79-2',
@@ -158,6 +258,7 @@ async function main() {
       shelfLocation: 'Rak A-01',
       isTextbook: false,
       copyCount: 3,
+      coverFile: 'Laskar_pelangi_sampul.jpg',
     },
     {
       isbn: '978-602-03-3295-6',
@@ -170,6 +271,7 @@ async function main() {
       shelfLocation: 'Rak A-02',
       isTextbook: false,
       copyCount: 3,
+      coverFile: 'bumi.jpg',
     },
     {
       isbn: '978-602-427-115-2',
@@ -182,6 +284,7 @@ async function main() {
       shelfLocation: 'Rak Paket-01',
       isTextbook: true,
       copyCount: 4,
+      coverFile: 'matematika tingkat lanjut.png',
     },
     {
       isbn: '978-602-244-662-0',
@@ -194,6 +297,7 @@ async function main() {
       shelfLocation: 'Rak Paket-01',
       isTextbook: true,
       copyCount: 4,
+      coverFile: 'matematika kelas x.jpg',
     },
     {
       isbn: '978-602-244-789-4',
@@ -206,6 +310,7 @@ async function main() {
       shelfLocation: 'Rak Paket-02',
       isTextbook: true,
       copyCount: 4,
+      coverFile: 'fisika kelas xi.jpg',
     },
     {
       isbn: '978-602-244-791-7',
@@ -218,6 +323,7 @@ async function main() {
       shelfLocation: 'Rak Paket-02',
       isTextbook: true,
       copyCount: 4,
+      coverFile: 'kimia kelas xi.webp',
     },
     {
       isbn: '978-602-244-793-1',
@@ -230,6 +336,7 @@ async function main() {
       shelfLocation: 'Rak Paket-03',
       isTextbook: true,
       copyCount: 4,
+      coverFile: 'biologi kelas xii.png',
     },
     {
       isbn: '978-602-244-795-5',
@@ -242,6 +349,7 @@ async function main() {
       shelfLocation: 'Rak Paket-04',
       isTextbook: true,
       copyCount: 4,
+      coverFile: 'bahasa indo kelas x.webp',
     },
     {
       isbn: '978-602-244-797-9',
@@ -254,6 +362,7 @@ async function main() {
       shelfLocation: 'Rak Paket-04',
       isTextbook: true,
       copyCount: 4,
+      coverFile: 'bahasa inggris kelas x.jpg',
     },
     {
       isbn: '978-602-244-799-3',
@@ -266,6 +375,7 @@ async function main() {
       shelfLocation: 'Rak Paket-05',
       isTextbook: true,
       copyCount: 4,
+      coverFile: 'ekonomi kelas xi.png',
     },
     {
       isbn: '978-602-244-801-3',
@@ -278,6 +388,7 @@ async function main() {
       shelfLocation: 'Rak Paket-05',
       isTextbook: true,
       copyCount: 4,
+      coverFile: 'sejarah xii.jpg',
     },
     {
       isbn: '978-979-9731-23-4',
@@ -290,6 +401,7 @@ async function main() {
       shelfLocation: 'Rak A-01',
       isTextbook: false,
       copyCount: 2,
+      coverFile: 'bumi manusia.jpg',
     },
     {
       isbn: '978-979-22-4861-6',
@@ -302,6 +414,7 @@ async function main() {
       shelfLocation: 'Rak A-01',
       isTextbook: false,
       copyCount: 3,
+      coverFile: 'negeri 5 negara.jpg',
     },
     {
       isbn: '978-602-291-662-8',
@@ -314,6 +427,7 @@ async function main() {
       shelfLocation: 'Rak A-01',
       isTextbook: false,
       copyCount: 2,
+      coverFile: 'Sang_Pemimpi.jpg',
     },
     {
       isbn: '978-602-03-8259-3',
@@ -326,6 +440,7 @@ async function main() {
       shelfLocation: 'Rak A-02',
       isTextbook: false,
       copyCount: 2,
+      coverFile: 'bulan.jpg',
     },
     {
       isbn: '978-602-03-8591-4',
@@ -338,6 +453,7 @@ async function main() {
       shelfLocation: 'Rak A-02',
       isTextbook: false,
       copyCount: 2,
+      coverFile: 'hujan.webp',
     },
     {
       isbn: '978-602-424-694-5',
@@ -350,6 +466,7 @@ async function main() {
       shelfLocation: 'Rak A-03',
       isTextbook: false,
       copyCount: 2,
+      coverFile: 'laut bercerita.jpg',
     },
     {
       isbn: '978-602-03-3211-6',
@@ -362,6 +479,7 @@ async function main() {
       shelfLocation: 'Rak A-02',
       isTextbook: false,
       copyCount: 2,
+      coverFile: 'perahu kertas.webp',
     },
     {
       isbn: '978-602-424-142-1',
@@ -374,6 +492,7 @@ async function main() {
       shelfLocation: 'Rak B-01',
       isTextbook: false,
       copyCount: 3,
+      coverFile: 'filosofi teras.jpg',
     },
     {
       isbn: '978-602-06-3317-6',
@@ -386,6 +505,7 @@ async function main() {
       shelfLocation: 'Rak B-01',
       isTextbook: false,
       copyCount: 3,
+      coverFile: 'atomic habits.jpg',
     },
     {
       isbn: '978-602-424-821-5',
@@ -398,18 +518,7 @@ async function main() {
       shelfLocation: 'Rak C-01',
       isTextbook: false,
       copyCount: 2,
-    },
-    {
-      isbn: '978-979-461-889-9',
-      title: 'Sejarah Nasional Indonesia Jilid 1',
-      author: 'Marwati Djoened Poesponegoro',
-      publisher: 'Balai Pustaka',
-      publishYear: 2010,
-      category: 'Sejarah & Sosial',
-      description: 'Referensi lengkap prasejarah dan sejarah awal Nusantara.',
-      shelfLocation: 'Rak C-01',
-      isTextbook: false,
-      copyCount: 2,
+      coverFile: 'sapiens.jpg',
     },
     {
       isbn: '978-602-481-123-5',
@@ -422,18 +531,7 @@ async function main() {
       shelfLocation: 'Rak C-02',
       isTextbook: false,
       copyCount: 2,
-    },
-    {
-      isbn: '978-979-709-543-7',
-      title: 'Habibie & Ainun',
-      author: 'Bacharuddin Jusuf Habibie',
-      publisher: 'THC Mandiri',
-      publishYear: 2010,
-      category: 'Biografi',
-      description: 'Memoar perjuangan dan kisah inspiratif Presiden ke-3 RI.',
-      shelfLocation: 'Rak C-02',
-      isTextbook: false,
-      copyCount: 2,
+      coverFile: 'tan malaka.webp',
     },
     {
       isbn: '978-602-424-311-1',
@@ -446,54 +544,7 @@ async function main() {
       shelfLocation: 'Rak D-01',
       isTextbook: false,
       copyCount: 2,
-    },
-    {
-      isbn: '978-602-03-9901-0',
-      title: 'Riwayat Sang Kala (A Brief History of Time)',
-      author: 'Stephen Hawking',
-      publisher: 'Gramedia Pustaka Utama',
-      publishYear: 2018,
-      category: 'Sains & Matematika',
-      description: 'Penjelasan populer tentang lubang hitam, relativitas, dan asal-usul alam semesta.',
-      shelfLocation: 'Rak D-01',
-      isTextbook: false,
-      copyCount: 2,
-    },
-    {
-      isbn: '978-602-6232-91-2',
-      title: 'Algoritma dan Pemrograman dalam Bahasa C & C++',
-      author: 'Rinaldi Munir',
-      publisher: 'Informatika Bandung',
-      publishYear: 2016,
-      category: 'Teknologi & Komputer',
-      description: 'Buku pengantar algoritma, struktur kontrol, array, dan rekursi untuk pemula.',
-      shelfLocation: 'Rak D-02',
-      isTextbook: false,
-      copyCount: 3,
-    },
-    {
-      isbn: '978-623-7131-55-4',
-      title: 'Belajar Dasar Pemrograman Web Modern',
-      author: 'Eko Kurniawan Khannedy',
-      publisher: 'Informatika',
-      publishYear: 2023,
-      category: 'Teknologi & Komputer',
-      description: 'Panduan praktis HTML, CSS, JavaScript, dan pengembangan web modern.',
-      shelfLocation: 'Rak D-02',
-      isTextbook: false,
-      copyCount: 3,
-    },
-    {
-      isbn: '978-979-407-182-3',
-      title: 'Kamus Besar Bahasa Indonesia (KBBI) Edisi V',
-      author: 'Badan Pengembangan dan Pembinaan Bahasa',
-      publisher: 'Balai Pustaka',
-      publishYear: 2016,
-      category: 'Referensi & Kamus',
-      description: 'Kamus resmi acuan kosakata baku bahasa Indonesia.',
-      shelfLocation: 'Rak Ref-01',
-      isTextbook: false,
-      copyCount: 2,
+      coverFile: 'cosmos.jpg',
     },
     {
       isbn: '978-0-19-957112-3',
@@ -506,18 +557,40 @@ async function main() {
       shelfLocation: 'Rak Ref-01',
       isTextbook: false,
       copyCount: 2,
+      coverFile: 'oxford advanced learner directory.jpg',
     },
   ];
 
-  let copySeq = 1;
+  const existingCopies = await prisma.bookCopy.findMany({
+    where: { copyCode: { startsWith: 'BKA-' } },
+    select: { copyCode: true },
+  });
+  let maxSeq = 0;
+  for (const c of existingCopies) {
+    const n = Number.parseInt(c.copyCode.replace('BKA-', ''), 10);
+    if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
+  }
+  let copySeq = maxSeq + 1;
+  let uploadedCount = 0;
 
   for (const bookData of sampleBooks) {
-    const { copyCount, ...bookInfo } = bookData;
+    const { copyCount, coverFile, ...bookInfo } = bookData;
+    const uploadedCoverUrl = await uploadSeedCover(supabase, coverFile, bookInfo.title);
+    if (uploadedCoverUrl) uploadedCount += 1;
+
     const existingBook = await prisma.book.findFirst({
       where: { title: bookInfo.title },
     });
 
-    if (!existingBook) {
+    if (existingBook) {
+      await prisma.book.update({
+        where: { id: existingBook.id },
+        data: {
+          ...bookInfo,
+          ...(uploadedCoverUrl ? { coverUrl: uploadedCoverUrl } : {}),
+        },
+      });
+    } else {
       const copiesToCreate = Array.from({ length: copyCount }, () => {
         const code = `BKA-${String(copySeq).padStart(4, '0')}`;
         copySeq += 1;
@@ -531,6 +604,7 @@ async function main() {
       await prisma.book.create({
         data: {
           ...bookInfo,
+          coverUrl: uploadedCoverUrl,
           copies: {
             create: copiesToCreate,
           },
@@ -539,7 +613,11 @@ async function main() {
     }
   }
 
-  console.log(`✅ 30 master buku & ${copySeq - 1} eksemplar (BKA-0001..BKA-${String(copySeq - 1).padStart(4, '0')}) berhasil di-seed.`);
+  const totalBooks = await prisma.book.count();
+  const totalCopies = await prisma.bookCopy.count();
+  console.log(
+    `✅ Seeding selesai: ${totalBooks} master buku, ${totalCopies} eksemplar, & ${uploadedCount} sampul berhasil diunggah ke Supabase Storage.`
+  );
 }
 
 main()
