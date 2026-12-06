@@ -63,7 +63,7 @@ export function ExemplarTracing({
           Pelacakan Buku Tertukar (Exemplar Tracing)
         </h1>
         <p className="text-sm text-slate-500">
-          Lacak peminjam aktif dan 5 riwayat terakhir berdasarkan kode barcode unit (&lt; 5 detik).
+          Lacak peminjam aktif dan 5 riwayat terakhir berdasarkan kode barcode unit.
         </p>
       </div>
 
@@ -93,7 +93,7 @@ export function ExemplarTracing({
               className="shrink-0"
             >
               <SearchCheck className="h-4 w-4" />
-              {isPending ? 'Melacak...' : 'Lacak (< 5 Detik)'}
+              {isPending ? 'Melacak...' : 'Lacak Buku'}
             </Button>
           </div>
 
